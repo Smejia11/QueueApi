@@ -17,6 +17,7 @@ import {
 } from './middlewares';
 import { QueueManager } from './queues/queue-manager';
 import { bgTaskRouter } from './routes/bgTask.route';
+import { dashboardRouter } from './routes/dashboard.route';
 
 function corsOptions(allowed: string[]): CorsOptions {
   return {
@@ -55,6 +56,8 @@ export function createApp(config: AppConfig, manager: QueueManager): express.App
   const passport = createPassport(config);
   app.use('/api/v1', createRateLimiter(config), authenticate(passport, [TYPES.JWT, TYPES.JWT_EXTERNAL]));
   app.use('/api/v1/bgtask', bgTaskRouter(manager));
+
+  if (config.dashboard) app.use(config.dashboard.path, dashboardRouter(config.dashboard, manager));
 
   // Error handlers go after every route, or Express never reaches them.
   app.use(notFoundHandler);

@@ -24,6 +24,30 @@ export interface AppConfig {
     concurrency: number;
   };
   tokens: { jwt: JwtConfig; jwtExternal: JwtConfig };
+  /** null when DASHBOARD_USER/DASHBOARD_PASSWORD are not set: the dashboard is not mounted. */
+  dashboard: DashboardConfig | null;
+}
+
+export interface DashboardConfig {
+  path: string;
+  user: string;
+  password: string;
+  /** Retry, clean or delete jobs from the UI only when explicitly allowed. */
+  readOnly: boolean;
+}
+
+const MIN_DASHBOARD_PASSWORD = 12;
+
+function dashboard(env: Env): DashboardConfig | null {
+  const user = env.DASHBOARD_USER;
+  const password = env.DASHBOARD_PASSWORD;
+  if (!user && !password) return null;
+  if (!user || !password) throw new Error('Set both DASHBOARD_USER and DASHBOARD_PASSWORD, or neither.');
+  if (password.length < MIN_DASHBOARD_PASSWORD)
+    throw new Error(`DASHBOARD_PASSWORD must have at least ${MIN_DASHBOARD_PASSWORD} characters.`);
+  const path = env.DASHBOARD_PATH || '/admin';
+  if (!/^\/[\w-]+(\/[\w-]+)*$/.test(path)) throw new Error('DASHBOARD_PATH must look like /admin.');
+  return { path, user, password, readOnly: env.DASHBOARD_READ_ONLY !== 'false' };
 }
 
 function required(env: Env, name: string): string {
@@ -85,5 +109,6 @@ export function loadConfig(env: Env = process.env): AppConfig {
         algorithm: env.JWT_ALGORITHM_SERVICES || 'HS256',
       },
     },
+    dashboard: dashboard(env),
   };
 }
