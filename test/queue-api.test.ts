@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { Job } from 'bullmq';
+import { strFromU8, unzipSync } from 'fflate';
 import request from 'supertest';
 import { QueueManager } from '../src/queues/queue-manager';
 import { createApp } from '../src/server';
@@ -183,7 +184,8 @@ describe('queue api', () => {
         })
         .expect(200);
       assert.match(res.headers['content-type'], /spreadsheetml/);
-      assert.equal((res.body as Buffer).subarray(0, 2).toString(), 'PK', 'xlsx is a zip file');
+      const sheet = strFromU8(unzipSync(new Uint8Array(res.body as Buffer))['xl/worksheets/sheet1.xml']);
+      assert.match(sheet, />Ana</, 'the worker result is in the sheet');
     });
 
     it('answers 422 when the result is not tabular', async () => {

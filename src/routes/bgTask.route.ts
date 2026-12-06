@@ -1,8 +1,8 @@
 import boom from '@hapi/boom';
-import ExcelJS from 'exceljs';
 import express, { NextFunction, Request, RequestHandler, Response } from 'express';
 import { QueueManager, StatesBgTask, TaskOptions } from '../queues/queue-manager';
 import { createTaskSchema, taskParamsSchema } from './validations';
+import { buildXlsx } from './xlsx';
 
 const asyncHandler =
   (handler: (req: Request, res: Response) => Promise<unknown>): RequestHandler =>
@@ -65,12 +65,10 @@ export function bgTaskRouter(manager: QueueManager) {
       if (!Array.isArray(rows) || !rows.every(Array.isArray))
         throw boom.badData('The job result has no tabular data (expected { data: rows[][] })');
 
-      const workbook = new ExcelJS.Workbook();
-      workbook.addWorksheet('Sheet 1').addRows(rows);
-      const file = await workbook.xlsx.writeBuffer();
+      const file = buildXlsx(rows);
       res.setHeader('Content-Disposition', 'attachment; filename=reporte.xlsx');
       res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-      res.send(Buffer.from(file));
+      res.send(file);
     }),
   );
 

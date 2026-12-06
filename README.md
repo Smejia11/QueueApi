@@ -103,7 +103,7 @@ La clave es el nombre de la cola que el cliente envía en `queue`. Si el worker 
 ## Pruebas
 
 ```bash
-npm test            # 23 pruebas (node:test + Supertest) contra Redis real
+npm test            # 26 pruebas (node:test + Supertest) contra Redis real
 npm run lint
 npm run typecheck
 ```
@@ -114,7 +114,7 @@ Las pruebas levantan workers reales y usan un prefijo de Redis distinto por ejec
 - cola sin worker (404)
 - un trabajo que falla dos veces y se completa al tercer intento
 - un trabajo que agota sus intentos y queda en `ERROR` con el motivo
-- exportación a `.xlsx`
+- exportación a `.xlsx` (generada sin dependencias externas: XML + zip con `fflate`)
 - CORS, cabeceras y rate limiting (429)
 - `/health` con Redis caído
 
