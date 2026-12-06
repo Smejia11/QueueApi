@@ -1,40 +1,25 @@
-FROM node:22-alpine AS install-dependencies-build
-
+# Build: compile TypeScript with dev dependencies.
+FROM node:22-alpine AS build
 WORKDIR /app
-
-COPY . .
-
+COPY package.json package-lock.json ./
 RUN npm ci
-#=======================================================================================
-FROM node:22-alpine AS install-dependencies-prod
+COPY tsconfig.json ./
+COPY src ./src
+RUN npm run build
 
+# Production dependencies only.
+FROM node:22-alpine AS deps
 WORKDIR /app
-
-COPY --from=install-dependencies-build /app/package.json ./package.json
-COPY --from=install-dependencies-build /app/package-lock.json ./package-lock.json
-
+COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-
-#=======================================================================================
-FROM node:22-alpine AS build
-
+# Runtime: compiled code + production node_modules, as the unprivileged "node" user.
+FROM node:22-alpine
 WORKDIR /app
-
-COPY --from=install-dependencies-build /app/node_modules/ ./node_modules
-COPY . .
-
-RUN npm run build
-#=======================================================================================
-FROM node:22-alpine AS runner
-
-WORKDIR /app
-
-COPY --from=build /app/DeployPackage/ ./DeployPackage
-COPY --from=install-dependencies-prod /app/node_modules/ ./node_modules
-COPY --from=build /app/package.json ./package.json
-COPY --from=build /app/package-lock.json ./package-lock.json
-
-EXPOSE 9089
-
-CMD [ "node","--run","start" ]
+ENV NODE_ENV=prod
+COPY --from=deps /app/node_modules ./node_modules
+COPY --from=build /app/DeployPackage ./DeployPackage
+COPY package.json ./
+USER node
+EXPOSE 9091
+CMD ["node", "DeployPackage/app.js"]

@@ -1,0 +1,249 @@
+import assert from 'node:assert/strict';
+import { after, before, describe, it } from 'node:test';
+import { Job } from 'bullmq';
+import request from 'supertest';
+import { QueueManager } from '../src/queues/queue-manager';
+import { createApp } from '../src/server';
+import { eventually, SECRET_EXTERNAL, testConfig, token } from './helpers';
+
+let flakyCalls = 0;
+const processors = {
+  reports: async (job: Job) => ({
+    data: [
+      ['name', 'total'],
+      [job.data.name, 3],
+    ],
+  }),
+  flaky: async () => {
+    flakyCalls += 1;
+    if (flakyCalls < 3) throw new Error(`temporary failure ${flakyCalls}`);
+    return { ok: true };
+  },
+  broken: async () => {
+    throw new Error('always fails');
+  },
+  idle: async () => ({ ok: true }),
+};
+
+describe('queue api', () => {
+  const config = testConfig();
+  const manager = new QueueManager(config, processors);
+  const app = createApp(config, manager);
+  const bearer = () => ({ Authorization: `Bearer ${token()}` });
+
+  const enqueue = (body: object) => request(app).post('/api/v1/bgtask').set(bearer()).send(body);
+  const status = (queue: string, id: string, taskName = 'task') =>
+    request(app).get(`/api/v1/bgtask/${id}/${queue}/${taskName}`).set(bearer());
+
+  before(() => manager.startWorkers());
+  after(async () => {
+    await manager.obliterateAll();
+    await manager.close();
+  });
+
+  describe('public endpoints', () => {
+    it('answers the welcome route and the health check', async () => {
+      await request(app).get('/').expect(200, 'Server On');
+      await request(app).get('/health').expect(200, { status: 'ok', redis: true });
+    });
+
+    it('answers 404 in JSON for unknown routes', async () => {
+      const res = await request(app).get('/nope').expect(404);
+      assert.equal(res.body.message, 'Route not found');
+    });
+  });
+
+  describe('authentication', () => {
+    it('rejects missing, foreign and wrong-algorithm tokens with JSON 401', async () => {
+      const res = await request(app).post('/api/v1/bgtask').expect(401);
+      assert.equal(res.body.typeError, 'Unauthorized');
+      assert.equal(res.body.idRequest, res.headers['x-request-id']);
+      await request(app).post('/api/v1/bgtask').auth(token('other'), { type: 'bearer' }).expect(401);
+      await request(app)
+        .post('/api/v1/bgtask')
+        .auth(token(undefined, { algorithm: 'HS512' }), { type: 'bearer' })
+        .expect(401);
+    });
+
+    it('accepts tokens issued to external services', async () => {
+      await request(app)
+        .post('/api/v1/bgtask')
+        .auth(token(SECRET_EXTERNAL), { type: 'bearer' })
+        .send({ queue: 'idle', taskName: 'ext', data: {} })
+        .expect(200);
+    });
+  });
+
+  describe('enqueue', () => {
+    it('creates a job and never echoes server metadata or the token', async () => {
+      const data = { name: 'Tom & Jerry <ok>' };
+      const res = await enqueue({ queue: 'idle', taskName: 'report', data }).expect(200);
+      assert.ok(res.body.id);
+      assert.equal(res.body.taskName, 'report');
+      assert.deepEqual(res.body.payload, data, 'data is stored as sent, not HTML-escaped');
+
+      const stored = await Job.fromId(manager['queues'].get('idle')!, res.body.id);
+      assert.equal(stored!.data._requestedBy, 'user-1');
+      assert.ok(stored!.data._ip);
+      assert.ok(!JSON.stringify(stored!.data).includes('Bearer'), 'the token is not stored in Redis');
+      assert.equal(stored!.opts.attempts, 3);
+      assert.deepEqual(stored!.opts.backoff, { type: 'exponential', delay: 20 });
+      assert.ok(stored!.opts.removeOnComplete, 'completed jobs expire');
+    });
+
+    it('answers 404 for a queue without worker', async () => {
+      const res = await enqueue({ queue: 'ghost', taskName: 't', data: {} }).expect(404);
+      assert.match(res.body.message, /ghost has no worker/);
+    });
+
+    it('validates the body and lists every problem', async () => {
+      const res = await enqueue({ queue: 'idle', taskName: '', data: [1] }).expect(400);
+      assert.equal(res.body.typeError, 'Bad Request');
+      assert.deepEqual(res.body.details.map((d: { path: string }) => d.path).sort(), ['data', 'taskName']);
+      await enqueue({ queue: 'idle', taskName: 't', data: { _ip: 'spoofed' } }).expect(400);
+      await enqueue({ queue: 'idle', taskName: 't', data: {}, options: { delay: -1 } }).expect(400);
+    });
+
+    it('rejects malformed JSON with 400, not 500', async () => {
+      await request(app)
+        .post('/api/v1/bgtask')
+        .set(bearer())
+        .set('Content-Type', 'application/json')
+        .send('{"queue":')
+        .expect(400);
+    });
+
+    it('honours a delay', async () => {
+      const res = await enqueue({
+        queue: 'idle',
+        taskName: 'later',
+        data: {},
+        options: { delay: 60_000 },
+      }).expect(200);
+      assert.equal(res.body.state, 'DELAYED');
+    });
+  });
+
+  describe('processing', () => {
+    it('reports COMPLETED with the worker result', async () => {
+      const { body } = await enqueue({ queue: 'reports', taskName: 'sales', data: { name: 'Ana' } });
+      const done = await eventually(
+        async () => (await status('reports', body.id)).body,
+        (task) => task.state === 'COMPLETED',
+      );
+      assert.deepEqual(done.data, {
+        data: [
+          ['name', 'total'],
+          ['Ana', 3],
+        ],
+      });
+      assert.equal(done.attemptsMade, 1);
+    });
+
+    it('retries a failing job with backoff until it succeeds', async () => {
+      const { body } = await enqueue({ queue: 'flaky', taskName: 'sync', data: {} });
+      const done = await eventually(
+        async () => (await status('flaky', body.id)).body,
+        (task) => task.state === 'COMPLETED',
+      );
+      assert.equal(done.attemptsMade, 3);
+      assert.equal(flakyCalls, 3);
+    });
+
+    it('reports ERROR with the reason once attempts are exhausted', async () => {
+      const { body } = await enqueue({ queue: 'broken', taskName: 'x', data: {} });
+      const failed = await eventually(
+        async () => (await status('broken', body.id)).body,
+        (task) => task.state === 'ERROR',
+      );
+      assert.equal(failed.error, 'always fails');
+      assert.equal(failed.attemptsMade, 3);
+    });
+
+    it('answers 404 for an unknown job id', async () => {
+      await status('reports', '999999').expect(404);
+    });
+  });
+
+  describe('excel export', () => {
+    it('returns an .xlsx file once the job is completed', async () => {
+      const { body } = await enqueue({ queue: 'reports', taskName: 'sales', data: { name: 'Ana' } });
+      await eventually(
+        async () => (await status('reports', body.id)).body,
+        (task) => task.state === 'COMPLETED',
+      );
+      const res = await request(app)
+        .get(`/api/v1/bgtask/excel/${body.id}/reports/sales`)
+        .set(bearer())
+        .buffer(true)
+        .parse((response, callback) => {
+          const chunks: Buffer[] = [];
+          response.on('data', (chunk: Buffer) => chunks.push(chunk));
+          response.on('end', () => callback(null, Buffer.concat(chunks)));
+        })
+        .expect(200);
+      assert.match(res.headers['content-type'], /spreadsheetml/);
+      assert.equal((res.body as Buffer).subarray(0, 2).toString(), 'PK', 'xlsx is a zip file');
+    });
+
+    it('answers 422 when the result is not tabular', async () => {
+      const { body } = await enqueue({ queue: 'idle', taskName: 'x', data: {} });
+      await eventually(
+        async () => (await status('idle', body.id)).body,
+        (task) => task.state === 'COMPLETED',
+      );
+      await request(app).get(`/api/v1/bgtask/excel/${body.id}/idle/x`).set(bearer()).expect(422);
+    });
+  });
+
+  describe('security', () => {
+    it('sends security headers and enforces CORS', async () => {
+      const res = await request(app).get('/health');
+      assert.equal(res.headers['x-powered-by'], undefined);
+      assert.equal(res.headers['x-frame-options'], 'DENY');
+      assert.match(res.headers['permissions-policy'], /camera=\(\)/);
+      await request(app).get('/health').set('Origin', 'https://evil.example').expect(403);
+    });
+  });
+});
+
+describe('rate limit', () => {
+  it('answers 429 after the configured requests', async () => {
+    const config = testConfig({ RATE_LIMIT_MAX: '2' });
+    const manager = new QueueManager(config, processors);
+    const app = createApp(config, manager);
+    try {
+      for (let i = 0; i < 2; i += 1)
+        await request(app).get('/api/v1/bgtask/1/idle/x').set('Authorization', `Bearer ${token()}`);
+      await request(app).get('/api/v1/bgtask/1/idle/x').set('Authorization', `Bearer ${token()}`).expect(429);
+    } finally {
+      await manager.close();
+    }
+  });
+});
+
+describe('health without Redis', () => {
+  // A real unreachable Redis is not used here: closing a BullMQ connection that never
+  // connected leaves a late ECONNREFUSED rejection (BullMQ RedisConnection.close).
+  it('answers 503 when the ping fails', async () => {
+    const stub = { ping: async () => false } as unknown as QueueManager;
+    await request(createApp(testConfig(), stub))
+      .get('/health')
+      .expect(503, { status: 'unavailable', redis: false });
+  });
+
+  it('ping gives up after its timeout instead of waiting for Redis forever', async () => {
+    const manager = new QueueManager(testConfig(), { idle: processors.idle });
+    const queues = manager['queues'];
+    const real = queues.get('idle')!;
+    queues.set('idle', { client: new Promise(() => {}) } as unknown as typeof real);
+    try {
+      const started = Date.now();
+      assert.equal(await manager.ping(100), false);
+      assert.ok(Date.now() - started < 1000);
+    } finally {
+      queues.set('idle', real);
+      await manager.close();
+    }
+  });
+});

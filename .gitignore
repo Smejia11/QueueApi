@@ -240,6 +240,3 @@ log/
 
 
 DeployPackage/
-
-package-lock.json
-yarn-lock.json

@@ -1,22 +1,17 @@
 {
-  // "$schema": "https://json.schemastore.org/tsconfig",
   "compilerOptions": {
-    "lib": ["ESNext"],
-    "module": "node16",
     "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "CommonJS",
+    "moduleResolution": "node",
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "moduleResolution": "node16",
     "outDir": "DeployPackage",
+    "rootDir": "src",
     "sourceMap": false,
-    "removeComments": true,
-    "baseUrl": ".",
-    "paths": {
-      "@/*": ["./src/*"]
-    }
+    "removeComments": true
   },
-  "include": ["src/**/*"],
-  "exclude": ["node_modules", "DeployPackage"]
+  "include": ["src"]
 }

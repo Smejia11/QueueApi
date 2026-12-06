@@ -1,51 +1,89 @@
-import path from 'path';
-import { Config } from '../types';
-import { getEnvVariable } from '../utils';
+export type Env = Record<string, string | undefined>;
 
-const config: Config = {
-  env: getEnvVariable('NODE_ENV'),
-  db: {
-    mongoUrl: getEnvVariable('MONGO_URL'),
-    db_prefix: getEnvVariable('DB_PREFIX'),
-    db_quotation: getEnvVariable('DB_QUOTATION'),
-    db_log: getEnvVariable('DB_LOG'),
-    maxPoolSize: Number(getEnvVariable('MAX_POOL_SIZE') ?? 10),
-  },
-  port: getEnvVariable('PORT'),
-  maxRateLimit: +getEnvVariable('MAX_RATE_LIMIT'),
-  logger: {
-    logFileDir: path.join(__dirname, '../log'),
-  },
-  cacheTTL: {
-    Default: 600, // by default 10 min
-    dashboardTTL: 600,
-  },
-  whiteList: getEnvVariable('WHITE_LIST_URL').split(','),
-  tokens: {
-    jwt: {
-      jwtExpires: getEnvVariable('JWT_EXPIRES'),
-      jwtSecret: getEnvVariable('JWT_SECRET'),
-      jwtAlgorithm: getEnvVariable('JWT_ALGORITHM'),
-    },
-    jwtExternal: {
-      jwtSecret: getEnvVariable('JWT_SECRET_SERVICES'),
-      jwtAlgorithm: getEnvVariable('JWT_ALGORITHM_SERVICES'),
-    },
-  },
-  REDIS: {
-    redisServer: getEnvVariable('REDIS_SERVER'),
-    port: getEnvVariable('REDIS_PORT'),
-    db: Number(getEnvVariable('REDIS_DB')),
-  },
-  LOG_API: {
-    logsApiUrlBase: getEnvVariable('URL_API_LOGS'),
-  },
-  serverSelectionTimeoutMS: Number(
-    getEnvVariable('SERVER_SELECTION_TIMEOUT_MS')
-  ),
+export interface JwtConfig {
+  secret: string;
+  algorithm: string;
+}
+
+export interface AppConfig {
+  env: string;
+  port: number;
+  trustProxy: number;
+  corsOrigins: string[];
+  rateLimit: { windowMs: number; max: number };
+  redis: { host: string; port: number; db: number; password?: string };
+  /** Redis key prefix for every queue; lets several environments share one Redis. */
+  queuePrefix: string;
   jobs: {
-    deleteJobsTime: getEnvVariable('DELETE_JOBS_TIME'),
-  },
-};
+    /** Attempts per job, first run included. */
+    attempts: number;
+    /** First retry delay; doubles on every attempt (exponential backoff). */
+    backoffMs: number;
+    completedRetentionSeconds: number;
+    failedRetentionSeconds: number;
+    concurrency: number;
+  };
+  tokens: { jwt: JwtConfig; jwtExternal: JwtConfig };
+}
 
-export default config;
+function required(env: Env, name: string): string {
+  const value = env[name];
+  if (!value) throw new Error(`Environment variable ${name} is missing.`);
+  return value;
+}
+
+function integer(env: Env, name: string, fallback: number, min = 0): number {
+  const raw = env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < min)
+    throw new Error(`Environment variable ${name} must be an integer >= ${min}.`);
+  return value;
+}
+
+function list(env: Env, name: string, fallback: string[]): string[] {
+  const raw = env[name];
+  if (!raw) return fallback;
+  return raw
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+/** Reads and validates the configuration once, at startup: a missing secret fails fast. */
+export function loadConfig(env: Env = process.env): AppConfig {
+  return {
+    env: env.NODE_ENV || 'prod',
+    port: integer(env, 'PORT', 9091),
+    trustProxy: integer(env, 'TRUST_PROXY', 1),
+    corsOrigins: list(env, 'CORS_ORIGINS', []),
+    rateLimit: {
+      windowMs: integer(env, 'RATE_LIMIT_WINDOW_MS', 15 * 60 * 1000, 1),
+      max: integer(env, 'RATE_LIMIT_MAX', 100, 1),
+    },
+    redis: {
+      host: env.REDIS_HOST || '127.0.0.1',
+      port: integer(env, 'REDIS_PORT', 6379),
+      db: integer(env, 'REDIS_DB', 0),
+      password: env.REDIS_PASSWORD || undefined,
+    },
+    queuePrefix: env.QUEUE_PREFIX || 'bull',
+    jobs: {
+      attempts: integer(env, 'JOB_ATTEMPTS', 3, 1),
+      backoffMs: integer(env, 'JOB_BACKOFF_MS', 1000),
+      completedRetentionSeconds: integer(env, 'JOB_COMPLETED_RETENTION_SECONDS', 24 * 60 * 60),
+      failedRetentionSeconds: integer(env, 'JOB_FAILED_RETENTION_SECONDS', 7 * 24 * 60 * 60),
+      concurrency: integer(env, 'WORKER_CONCURRENCY', 8, 1),
+    },
+    tokens: {
+      jwt: {
+        secret: required(env, 'JWT_SECRET'),
+        algorithm: env.JWT_ALGORITHM || 'HS256',
+      },
+      jwtExternal: {
+        secret: required(env, 'JWT_SECRET_SERVICES'),
+        algorithm: env.JWT_ALGORITHM_SERVICES || 'HS256',
+      },
+    },
+  };
+}

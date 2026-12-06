@@ -1,18 +1,18 @@
 import rateLimit from 'express-rate-limit';
-import config from '../config/';
+import { AppConfig } from '../config';
 
-export const apiLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: config.maxRateLimit, // Limit each IP to 50 requests per `window` (here, per 15 minutes)
-  standardHeaders: true, // Return rate limit info in the `RateLimit-*` headers
-  legacyHeaders: false, // Disable the `X-RateLimit-*` headers
-  keyGenerator: (req) => {
-    if (!req.ip) {
-      console.error(
-        'WARN | `express-rate-limit` | `request.ip` is undefined. You can avoid this by providing a custom `keyGenerator` function, but it may be indicative of a larger issue.'
-      );
-    }
+/** Some load balancers send req.ip as "ip:port"; the port is removed so one client keeps one counter. */
+export function clientKey(ip: string | undefined): string {
+  if (!ip) return 'unknown';
+  const ipv4WithPort = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(ip);
+  return ipv4WithPort ? ipv4WithPort[1] : ip;
+}
 
-    return req?.ip?.replace(/:\d+[^:]*$/, '') || '';
-  },
-});
+export const createRateLimiter = ({ rateLimit: { windowMs, max } }: AppConfig) =>
+  rateLimit({
+    windowMs,
+    limit: max,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => clientKey(req.ip),
+  });
