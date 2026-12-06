@@ -21,6 +21,7 @@ POST /api/v1/bgtask ──► Redis (BullMQ) ──► worker ──► resultad
 | Datos del trabajo | Se guardan tal como llegan. El servidor agrega `_ip` y `_requestedBy` (el `sub` del token); el token no se guarda en Redis y esos campos no se devuelven. |
 | Validación | Joi; responde 400 con la lista de errores (`details`). JSON mal formado: 400. |
 | Seguridad | Helmet, `Permissions-Policy`, CORS con lista blanca (403), rate limiting en `/api/v1`, cuerpo de hasta 100 KB. |
+| Dashboard | [bull-board](https://github.com/felixmosh/bull-board) en `/admin/queues` y estado de los workers en `/admin/workers`, detrás de HTTP Basic. Solo lectura por defecto. |
 | Operación | `GET /health` hace ping a Redis con timeout (200 o 503). Ante SIGTERM deja de aceptar peticiones, espera los trabajos en curso y cierra Redis. Logs JSON sin `Authorization`. |
 
 ## Uso
@@ -84,6 +85,40 @@ export const processors: Record<string, Processor> = {
 
 La clave es el nombre de la cola que el cliente envía en `queue`. Si el worker lanza un error, BullMQ lo reintenta.
 
+## Dashboard de operación
+
+Se activa definiendo `DASHBOARD_USER` y `DASHBOARD_PASSWORD` (mínimo 12 caracteres). Sin ellos no se monta y responde 404.
+
+| Ruta | Qué muestra |
+| --- | --- |
+| `GET /admin/queues` | bull-board: trabajos por estado, detalle, progreso y errores de cada cola. |
+| `GET /admin/workers` | JSON con los workers conectados a Redis por cola (de todas las instancias), conteo de trabajos y estado general. Responde **503** si una cola está pausada o no tiene workers, así que sirve como chequeo de monitoreo. |
+
+```bash
+curl -u ops:$DASHBOARD_PASSWORD http://localhost:9091/admin/workers
+```
+
+```json
+{
+  "status": "ok",
+  "local": [{ "queue": "testQueue", "running": true, "paused": false, "concurrency": 8 }],
+  "queues": [{
+    "name": "testQueue", "paused": false, "status": "ok",
+    "workers": [{ "name": "api-7f9c-1", "address": "10.0.0.12:46806", "idleSeconds": 0, "ageSeconds": 3600 }],
+    "counts": { "waiting": 0, "active": 3, "delayed": 0, "prioritized": 0, "completed": 12, "failed": 1, "paused": 0 }
+  }]
+}
+```
+
+Seguridad:
+
+- Credenciales propias del dashboard; un JWT de la API no da acceso.
+- Comparación en tiempo constante.
+- Tras 10 intentos fallidos en 15 minutos la IP recibe 429. Los accesos correctos no cuentan, así que el refresco de la UI no bloquea la sesión.
+- Respuestas con `Cache-Control: no-store`.
+- **Solo lectura** por defecto: reintentar, promover o limpiar trabajos desde la UI requiere `DASHBOARD_READ_ONLY=false`.
+- HTTP Basic envía las credenciales en cada petición: en producción, sirve el dashboard solo por HTTPS.
+
 ## Configuración
 
 | Variable | Por defecto | Descripción |
@@ -99,11 +134,14 @@ La clave es el nombre de la cola que el cliente envía en `queue`. Si el worker 
 | `WORKER_CONCURRENCY` | `8` | Trabajos simultáneos por worker. |
 | `JWT_SECRET` / `JWT_SECRET_SERVICES` | — | **Obligatorios.** El proceso no arranca sin ellos. |
 | `JWT_ALGORITHM` / `JWT_ALGORITHM_SERVICES` | `HS256` | Algoritmo aceptado. |
+| `DASHBOARD_USER` / `DASHBOARD_PASSWORD` | — | Activan el dashboard (contraseña de 12+ caracteres). |
+| `DASHBOARD_PATH` | `/admin` | Prefijo de las rutas del dashboard. |
+| `DASHBOARD_READ_ONLY` | `true` | `false` permite acciones sobre los trabajos desde la UI. |
 
 ## Pruebas
 
 ```bash
-npm test            # 26 pruebas (node:test + Supertest) contra Redis real
+npm test            # 37 pruebas (node:test + Supertest) contra Redis real
 npm run lint
 npm run typecheck
 ```
@@ -117,6 +155,7 @@ Las pruebas levantan workers reales y usan un prefijo de Redis distinto por ejec
 - exportación a `.xlsx` (generada sin dependencias externas: XML + zip con `fflate`)
 - CORS, cabeceras y rate limiting (429)
 - `/health` con Redis caído
+- dashboard: credenciales, bloqueo tras intentos fallidos, modo solo lectura y estado de workers (activos, pausados o ausentes)
 
 En GitHub Actions corren con un contenedor de Redis en Node 20 y 22, y otro job construye la imagen Docker.
 

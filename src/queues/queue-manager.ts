@@ -1,4 +1,6 @@
 import { ConnectionOptions, Job, JobsOptions, Queue, Worker } from 'bullmq';
+import { hostname } from 'os';
+import { setTimeout as sleep } from 'timers/promises';
 import type { Redis } from 'ioredis';
 import { AppConfig } from '../config';
 import logger from '../logger';
@@ -28,6 +30,22 @@ export interface TaskResponse {
 export interface TaskMeta {
   _ip: string;
   _requestedBy?: string;
+}
+
+export interface QueueStatus {
+  name: string;
+  paused: boolean;
+  /** Workers connected to Redis for this queue, from every instance of the API. */
+  workers: { name: string; address?: string; idleSeconds?: number; ageSeconds?: number }[];
+  counts: Record<string, number>;
+  status: 'ok' | 'paused' | 'no-workers';
+}
+
+export interface WorkersStatus {
+  status: 'ok' | 'degraded';
+  /** Workers started by this process. */
+  local: { queue: string; running: boolean; paused: boolean; concurrency: number }[];
+  queues: QueueStatus[];
 }
 
 export interface TaskOptions {
@@ -90,6 +108,8 @@ export class QueueManager {
         connection: this.connection,
         prefix: this.config.queuePrefix,
         concurrency: this.config.jobs.concurrency,
+        // Shown by queue.getWorkers() and in the dashboard.
+        name: `${hostname()}-${process.pid}`,
       });
       worker.on('failed', (job, err) =>
         logger.warn(
@@ -177,7 +197,59 @@ export class QueueManager {
   /** Waits for running jobs to finish, then closes every connection. */
   async close(): Promise<void> {
     await Promise.all(this.workers.map((worker) => worker.close()));
-    await Promise.all([...this.queues.values()].map((queue) => queue.close()));
+    await Promise.all(
+      [...this.queues.values()].map(async (queue) => {
+        // Closing a connection that is still initializing makes BullMQ reject
+        // later with "Connection is closed"; give it up to 1 s to become ready.
+        await Promise.race([
+          queue.waitUntilReady().catch(() => undefined),
+          sleep(1000, undefined, { ref: false }),
+        ]);
+        await queue.close();
+      }),
+    );
+  }
+
+  /** The BullMQ queues, for the dashboard. */
+  queueList(): Queue[] {
+    return [...this.queues.values()];
+  }
+
+  /** What each queue has pending and which workers are consuming it right now. */
+  async workersStatus(): Promise<WorkersStatus> {
+    const queues = await Promise.all(
+      this.queueList().map(async (queue): Promise<QueueStatus> => {
+        const [paused, workers, counts] = await Promise.all([
+          queue.isPaused(),
+          queue.getWorkers(),
+          queue.getJobCounts('waiting', 'active', 'delayed', 'prioritized', 'completed', 'failed', 'paused'),
+        ]);
+        const toNumber = (value?: string) => (value === undefined ? undefined : Number(value));
+        return {
+          name: queue.name,
+          paused,
+          workers: workers.map((w) => ({
+            // rawname is "<prefix>:<base64 queue>:w:<worker name>"; keep the readable part.
+            name: (w.rawname ?? w.name).split(':w:').pop() ?? w.name,
+            address: w.addr,
+            idleSeconds: toNumber(w.idle),
+            ageSeconds: toNumber(w.age),
+          })),
+          counts,
+          status: paused ? 'paused' : workers.length ? 'ok' : 'no-workers',
+        };
+      }),
+    );
+    return {
+      status: queues.every((queue) => queue.status === 'ok') ? 'ok' : 'degraded',
+      local: this.workers.map((worker) => ({
+        queue: worker.name,
+        running: worker.isRunning(),
+        paused: worker.isPaused(),
+        concurrency: worker.concurrency,
+      })),
+      queues,
+    };
   }
 
   /** Test helper: removes every job of every queue. */
