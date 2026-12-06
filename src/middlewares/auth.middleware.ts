@@ -1,42 +1,40 @@
 import boom from '@hapi/boom';
-import { Request, Response, NextFunction } from 'express';
-// import config from '../config';
+import { NextFunction, Request, Response } from 'express';
+import type { PassportInstance } from '../auth';
 
-/* const { apiKey: apiKeyEnv } = config;
+type AuthInfo = { message?: string } | string | null | undefined;
 
-function checkApiKey(req, res, next) {
-  const apiKey = req.headers['api'];
-
-  if (apiKey === apiKeyEnv) {
-    next();
+function describe(info: AuthInfo | AuthInfo[]): string | undefined {
+  if (!info) return undefined;
+  if (Array.isArray(info)) {
+    const messages = [...new Set(info.map(describe).filter(Boolean))];
+    return messages.length ? messages.join('; ') : undefined;
   }
-  else{
-    next(boom.unauthorized());
-  }
-} */
-
-function checkAdminRole(req: Request, res: Response, next: NextFunction) {
-  const user: any = req.headers.user;
-  if (user.role === 'admin') {
-    next();
-  } else {
-    next(boom.forbidden('se requieren permisos de administrador'));
-  }
+  return typeof info === 'string' ? info : info.message;
 }
 
-function checkRoles(roles: string[]) {
-  return (req: Request, res: Response, next: NextFunction) => {
-    const user: any = req.headers.user;
-    if (roles.includes(user.role)) {
-      next();
-    } else {
-      next(boom.unauthorized('no estas autorizado'));
-    }
+/** Tries the strategies in order; answers 401 in the API's JSON error format. */
+export function authenticate(passport: PassportInstance, strategies: string[]) {
+  return (req: Request, res: Response, next: NextFunction) =>
+    passport.authenticate(
+      strategies,
+      { session: false },
+      (error: Error | null, user: Express.User | false | undefined, info: AuthInfo | AuthInfo[]) => {
+        if (error) return next(boom.unauthorized(error.message));
+        if (!user) return next(boom.unauthorized(describe(info) ?? 'Invalid token'));
+        req.user = user;
+        next();
+      },
+    )(req, res, next);
+}
+
+/** Use after authenticate: the role comes from the verified token, never from a header. */
+export function checkRoles(roles: string[]) {
+  return (req: Request, _res: Response, next: NextFunction) => {
+    const role = (req.user as { role?: unknown } | undefined)?.role;
+    if (typeof role === 'string' && roles.includes(role)) next();
+    else next(boom.forbidden('Insufficient role'));
   };
 }
 
-export {
-  // checkApiKey,
-  checkAdminRole,
-  checkRoles,
-};
+export const checkAdminRole = checkRoles(['admin']);

@@ -1,135 +1,125 @@
 # Queue API
 
-A lightweight Node.js/Express API demonstrating **background job processing** with [BullMQ](https://docs.bullmq.io/) and Redis.  
-Ideal for tasks such as email notifications, image processing, or any workload you don’t want to block HTTP requests.
+[![CI](https://github.com/Smejia11/QueueApi/actions/workflows/ci.yml/badge.svg)](https://github.com/Smejia11/QueueApi/actions/workflows/ci.yml)
 
----
+API en **Express + TypeScript** para mover trabajo lento fuera de la petición HTTP. El cliente encola una tarea y recibe un id de inmediato. Un worker de **BullMQ** la procesa en segundo plano, con reintentos y backoff exponencial. El cliente consulta su estado o descarga el resultado en Excel.
 
-## ✨ Features
-- Queue-based job scheduling with **BullMQ**.
-- Redis-backed storage for reliability and horizontal scalability.
-- REST endpoints to create, list, and monitor jobs.
-- Configurable concurrency, retries, and delayed jobs.
-- Optional dashboard integration using [bull-board](https://github.com/felixmosh/bull-board).
+```
+POST /api/v1/bgtask ──► Redis (BullMQ) ──► worker ──► resultado
+        ▲                                                  │
+        └──── GET /api/v1/bgtask/:id/:queue/:taskName ◄────┘
+```
 
----
+## Qué hace
 
-## 🛠 Tech Stack
-- **Node.js** 22+
-- **Express.js**
-- **BullMQ**
-- **Redis**
+| Tema | Implementación |
+| --- | --- |
+| Colas | Una cola de BullMQ por worker registrado en `src/queues/processors.ts`. Una cola sin worker responde 404, así ningún trabajo queda esperando para siempre. |
+| Resiliencia | `JOB_ATTEMPTS` intentos con backoff exponencial (`JOB_BACKOFF_MS`, se duplica en cada intento). Los trabajos completados y fallidos expiran solos (`removeOnComplete` / `removeOnFail`). |
+| Estado | Se lee de BullMQ (`getState`): `STARTED`, `PROCESSED`, `DELAYED` (programado o esperando reintento), `COMPLETED` o `ERROR`. También devuelve progreso, intentos y motivo del fallo. |
+| Autenticación | Passport con dos estrategias JWT: tokens internos y de servicios externos. El algoritmo está fijado por configuración. |
+| Datos del trabajo | Se guardan tal como llegan. El servidor agrega `_ip` y `_requestedBy` (el `sub` del token); el token no se guarda en Redis y esos campos no se devuelven. |
+| Validación | Joi; responde 400 con la lista de errores (`details`). JSON mal formado: 400. |
+| Seguridad | Helmet, `Permissions-Policy`, CORS con lista blanca (403), rate limiting en `/api/v1`, cuerpo de hasta 100 KB. |
+| Operación | `GET /health` hace ping a Redis con timeout (200 o 503). Ante SIGTERM deja de aceptar peticiones, espera los trabajos en curso y cierra Redis. Logs JSON sin `Authorization`. |
 
----
+## Uso
 
-## 🚀 Getting Started
+Requisitos: Node.js 20.19+ y Redis.
 
-### Prerequisites
-- Node.js 22 or higher
-- Redis server (local or remote)
-
-### Installation
 ```bash
-git clone https://github.com/Smejia11/QueueApi.git
-cd QueueApi
-npm install
-cp .env.example .env    # set your Redis connection string if needed
+npm ci
+cp .env.example .env
+docker run -d -p 6379:6379 redis:7-alpine   # si no tienes Redis
 npm run dev
 ```
-### Example:
- #Post: localhost:9091/api/v1/bgtask/
+
+Con Docker:
+
 ```bash
-curl -X POST http://localhost:9091/api/v1/bg-tasks \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <JWT_TOKEN>" \
+docker build -t queue-api .
+docker run -p 9091:9091 -e REDIS_HOST=host.docker.internal \
+  -e JWT_SECRET=... -e JWT_SECRET_SERVICES=... queue-api
+```
+
+### Encolar
+
+```bash
+curl -X POST http://localhost:9091/api/v1/bgtask \
+  -H "Authorization: Bearer <JWT>" -H "Content-Type: application/json" \
   -d '{
         "queue": "testQueue",
         "taskName": "sendWelcomeEmail",
-        "data": {
-          "to": "user@example.com",
-          "subject": "Welcome!"
-        },
-        "priority": 1,
-        "delay": 0,
-        "idempotencyKey": "a1b2c3-unique-request-id"
+        "data": { "to": "user@example.com" },
+        "options": { "delay": 0, "priority": 1 }
       }'
 ```
-<img width="864" height="720" alt="image" src="https://github.com/user-attachments/assets/afecc0f8-8af1-4d79-854e-5ee25d9946fb" />
-
-### Example POST Request Log
-
-This is an example log showing a POST request to enqueue a job in the queue.
 
 ```json
-{
-  "INFO": 2908,
-  "request": {
-    "id": "1294236d-31c8-47d2-ba35-1222cf19f3c7",
-    "method": "POST",
-    "url": "/api/v1/bgtask/",
-    "query": {},
-    "params": {},
-    "headers": {
-      "content-type": "application/json",
-      "user-agent": "PostmanRuntime/7.46.1",
-      "accept": "*/*",
-      "host": "localhost:9091",
-      "accept-encoding": "gzip, deflate, br",
-      "connection": "keep-alive",
-      "content-length": "127"
-    },
-    "remoteAddress": "::1",
-    "remotePort": 60974,
-    "body": {
-      "queue": "testQueue",
-      "taskName": "sendWelcomeEmail",
-      "data": {
-        "to": "user@example.com",
-        "subject": "Welcome!"
-      }
-    }
-  },
-  "response": {
-    "statusCode": 200,
-    "headers": {
-      "content-type": "application/json; charset=utf-8",
-      "x-request-id": "1294236d-31c8-47d2-ba35-1222cf19f3c7",
-      "x-response-time": "4500.561ms"
-    }
-  },
-  "timeTaken": 4501
-}
+{ "id": "1", "queue": "testQueue", "taskName": "sendWelcomeEmail", "state": "STARTED",
+  "payload": { "to": "user@example.com" }, "progress": 0, "attemptsMade": 0, "data": null }
 ```
 
-#Get: !info status queue
+`options` es opcional: `delay` en ms (hasta 7 días) y `priority` (1 es la más alta). Las claves de `data` no pueden empezar con `_`.
+
+### Consultar
+
 ```bash
-curl -X GET \
-  http://localhost:9091/api/v1/bgtask/1/testQueue/sendWelcomeEmail \
-  -H "Accept: application/json" \
-  -H "Authorization: Bearer <JWT_TOKEN>"
+curl http://localhost:9091/api/v1/bgtask/1/testQueue/sendWelcomeEmail -H "Authorization: Bearer <JWT>"
 ```
-<img width="861" height="759" alt="image" src="https://github.com/user-attachments/assets/93ffa57b-77db-421f-b114-75a5c82c96f3" />
 
-> ⚠️ **Important Note:**  
-> When creating a worker in your code, make sure the queue name matches the `"queue"` value sent in the request.
+### Descargar en Excel
 
-**Request Example:**
-```json
-{
-  "queue": "testQueue",
-  "taskName": "sendWelcomeEmail",
-  "data": { 
-    "to": "user@example.com", 
-    "subject": "Welcome!" 
-  }
-}
-```
+`GET /api/v1/bgtask/excel/:id/:queue/:taskName`. Si el trabajo terminó y su worker devolvió `{ data: filas[][] }`, responde un `.xlsx`. Si aún no termina, devuelve el estado en JSON. Si el resultado no es tabular, responde 422.
+
+### Agregar un worker
+
 ```ts
-import { Worker } from 'bullmq';
-import { connection, workerTest } from './config';
-
-new Worker('testQueue', workerTest, { connection, concurrency: 5 });
+// src/queues/processors.ts
+export const processors: Record<string, Processor> = {
+  testQueue: testWorker,
+  reports: async (job) => ({ data: await buildRows(job.data) }),
+};
 ```
-### Test
-<img width="587" height="187" alt="image" src="https://github.com/user-attachments/assets/918185c7-b9e3-41ee-815e-02e7615216a1" />
 
+La clave es el nombre de la cola que el cliente envía en `queue`. Si el worker lanza un error, BullMQ lo reintenta.
+
+## Configuración
+
+| Variable | Por defecto | Descripción |
+| --- | --- | --- |
+| `NODE_ENV` | `prod` | `dev`/`uat` muestran la traza en errores 500. |
+| `PORT` | `9091` | Puerto HTTP. |
+| `CORS_ORIGINS` | vacío | Orígenes de navegador permitidos, separados por coma. |
+| `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` | `900000` / `100` | Ventana y límite por cliente. |
+| `REDIS_HOST` / `REDIS_PORT` / `REDIS_DB` / `REDIS_PASSWORD` | `127.0.0.1` / `6379` / `0` / — | Conexión a Redis. |
+| `QUEUE_PREFIX` | `bull` | Prefijo de las claves en Redis. |
+| `JOB_ATTEMPTS` / `JOB_BACKOFF_MS` | `3` / `1000` | Intentos y primer retardo del backoff exponencial. |
+| `JOB_COMPLETED_RETENTION_SECONDS` / `JOB_FAILED_RETENTION_SECONDS` | 1 día / 7 días | Cuánto se guardan los trabajos terminados. |
+| `WORKER_CONCURRENCY` | `8` | Trabajos simultáneos por worker. |
+| `JWT_SECRET` / `JWT_SECRET_SERVICES` | — | **Obligatorios.** El proceso no arranca sin ellos. |
+| `JWT_ALGORITHM` / `JWT_ALGORITHM_SERVICES` | `HS256` | Algoritmo aceptado. |
+
+## Pruebas
+
+```bash
+npm test            # 26 pruebas (node:test + Supertest) contra Redis real
+npm run lint
+npm run typecheck
+```
+
+Las pruebas levantan workers reales y usan un prefijo de Redis distinto por ejecución. Cubren:
+
+- autenticación (401) y validación (400)
+- cola sin worker (404)
+- un trabajo que falla dos veces y se completa al tercer intento
+- un trabajo que agota sus intentos y queda en `ERROR` con el motivo
+- exportación a `.xlsx` (generada sin dependencias externas: XML + zip con `fflate`)
+- CORS, cabeceras y rate limiting (429)
+- `/health` con Redis caído
+
+En GitHub Actions corren con un contenedor de Redis en Node 20 y 22, y otro job construye la imagen Docker.
+
+## Licencia
+
+MIT

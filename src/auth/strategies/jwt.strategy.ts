@@ -1,19 +1,15 @@
-import { Strategy, ExtractJwt } from 'passport-jwt';
-import config from '../../config';
+import { Algorithm } from 'jsonwebtoken';
+import { ExtractJwt, Strategy } from 'passport-jwt';
+import { JwtConfig } from '../../config';
 
-const {
-  tokens: {
-    jwt: { jwtSecret },
-  },
-} = config;
-
-const options = {
-  jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
-  secretOrKey: jwtSecret,
-};
-
-const jwtStrategy = new Strategy(options, (payload, done) =>
-  done(null, payload)
-);
-
-export default jwtStrategy;
+/** Bearer-token strategy; the algorithm is pinned so the token cannot choose how it is verified. */
+export function createJwtStrategy({ secret, algorithm }: JwtConfig): Strategy {
+  return new Strategy(
+    {
+      jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
+      secretOrKey: secret,
+      algorithms: [algorithm as Algorithm],
+    },
+    (payload, done) => done(null, payload),
+  );
+}
