@@ -105,6 +105,25 @@ describe('queue api', () => {
       await enqueue({ queue: 'idle', taskName: 't', data: {}, options: { delay: -1 } }).expect(400);
     });
 
+    it('rejects queue and task names outside the allowlist without echoing them', async () => {
+      const evil = 'a b"<script>';
+      const res = await enqueue({ queue: evil, taskName: evil, data: {} }).expect(400);
+      assert.deepEqual(res.body.details.map((d: { path: string }) => d.path).sort(), ['queue', 'taskName']);
+      assert.ok(!JSON.stringify(res.body).includes('<script>'), 'the response echoes the value');
+    });
+
+    it('rejects an oversized queue name with 400 instead of reflecting it in a 404', async () => {
+      const long = 'q'.repeat(10_000);
+      const res = await enqueue({ queue: long, taskName: 't', data: {} }).expect(400);
+      assert.ok(!JSON.stringify(res.body).includes(long), 'the response echoes the value');
+    });
+
+    it('validates the route parameters with the same allowlist', async () => {
+      await status('idle', '1', 'bad%20name').expect(400);
+      await status('idle', 'x'.repeat(101)).expect(400);
+      await status('bad%3Cqueue', '1').expect(400);
+    });
+
     it('rejects malformed JSON with 400, not 500', async () => {
       await request(app)
         .post('/api/v1/bgtask')
