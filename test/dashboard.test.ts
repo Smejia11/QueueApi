@@ -13,7 +13,7 @@ const withDashboard = { DASHBOARD_USER: USER, DASHBOARD_PASSWORD: PASSWORD };
 const processors = { emails: async () => ({ sent: true }), reports: async () => ({ rows: 1 }) };
 
 describe('dashboard configuration', () => {
-  const secrets = { JWT_SECRET: 'a', JWT_SECRET_SERVICES: 'b' };
+  const secrets = { JWT_SECRET: 'i'.repeat(32), JWT_SECRET_SERVICES: 'e'.repeat(32) };
 
   it('is disabled when no credentials are set', async () => {
     assert.equal(loadConfig(secrets).dashboard, null);

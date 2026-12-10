@@ -17,7 +17,7 @@ POST /api/v1/bgtask ──► Redis (BullMQ) ──► worker ──► resultad
 | Colas | Una cola de BullMQ por worker registrado en `src/queues/processors.ts`. Una cola sin worker responde 404, así ningún trabajo queda esperando para siempre. |
 | Resiliencia | `JOB_ATTEMPTS` intentos con backoff exponencial (`JOB_BACKOFF_MS`, se duplica en cada intento). Los trabajos completados y fallidos expiran solos (`removeOnComplete` / `removeOnFail`). |
 | Estado | Se lee de BullMQ (`getState`): `STARTED`, `PROCESSED`, `DELAYED` (programado o esperando reintento), `COMPLETED` o `ERROR`. También devuelve progreso, intentos y motivo del fallo. |
-| Autenticación | Passport con dos estrategias JWT: tokens internos y de servicios externos. El algoritmo está fijado por configuración. |
+| Autenticación | Passport con dos estrategias JWT: tokens internos y de servicios externos. El algoritmo está fijado por configuración (solo HMAC), los secretos se validan al arrancar y el emisor (`iss`) y la audiencia (`aud`) se comprueban si se configuran. |
 | Datos del trabajo | Se guardan tal como llegan. El servidor agrega `_ip` y `_requestedBy` (el `sub` del token); el token no se guarda en Redis y esos campos no se devuelven. |
 | Validación | Joi; responde 400 con la lista de errores (`details`). JSON mal formado: 400. `queue`, `taskName` e `id` (en el cuerpo y en la URL) se validan contra una allowlist con [`express-validator-regex-timeout-sm`](https://github.com/Smejia11/express-validator-regex-timeout-sm) dentro de una regla de Joi (`src/routes/safe-pattern.ts`): longitud máxima antes de la regex, coincidencia completa, límite de tiempo con fallo cerrado y mensajes que nunca repiten el valor. |
 | Seguridad | Helmet, `Permissions-Policy`, CORS con lista blanca (403), rate limiting en `/api/v1`, cuerpo de hasta 100 KB. |
@@ -132,8 +132,10 @@ Seguridad:
 | `JOB_ATTEMPTS` / `JOB_BACKOFF_MS` | `3` / `1000` | Intentos y primer retardo del backoff exponencial. |
 | `JOB_COMPLETED_RETENTION_SECONDS` / `JOB_FAILED_RETENTION_SECONDS` | 1 día / 7 días | Cuánto se guardan los trabajos terminados. |
 | `WORKER_CONCURRENCY` | `8` | Trabajos simultáneos por worker. |
-| `JWT_SECRET` / `JWT_SECRET_SERVICES` | — | **Obligatorios.** El proceso no arranca sin ellos. |
-| `JWT_ALGORITHM` / `JWT_ALGORITHM_SERVICES` | `HS256` | Algoritmo aceptado. |
+| `JWT_SECRET` / `JWT_SECRET_SERVICES` | — | **Obligatorios y distintos entre sí.** Mínimo 32 bytes con `HS256`, 48 con `HS384` y 64 con `HS512` (RFC 7518). El proceso no arranca si faltan, son cortos o son iguales. Genera uno con `openssl rand -base64 48`. |
+| `JWT_ALGORITHM` / `JWT_ALGORITHM_SERVICES` | `HS256` | Algoritmo aceptado: `HS256`, `HS384` o `HS512`. Cualquier otro valor (incluido `none`) impide arrancar. |
+| `JWT_ISSUER` / `JWT_ISSUER_SERVICES` | — | Opcional. Si se define, el token debe traer ese `iss`. |
+| `JWT_AUDIENCE` / `JWT_AUDIENCE_SERVICES` | — | Opcional. Si se define, el token debe traer ese `aud`. |
 | `DASHBOARD_USER` / `DASHBOARD_PASSWORD` | — | Activan el dashboard (contraseña de 12+ caracteres). |
 | `DASHBOARD_PATH` | `/admin` | Prefijo de las rutas del dashboard. |
 | `DASHBOARD_READ_ONLY` | `true` | `false` permite acciones sobre los trabajos desde la UI. |

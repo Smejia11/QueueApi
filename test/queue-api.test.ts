@@ -243,6 +243,27 @@ describe('rate limit', () => {
   });
 });
 
+describe('issuer and audience', () => {
+  it('rejects tokens with another iss or aud when they are configured', async () => {
+    const config = testConfig({ JWT_ISSUER: 'auth.internal', JWT_AUDIENCE: 'queue-api' });
+    const manager = new QueueManager(config, processors);
+    const app = createApp(config, manager);
+    const get = (bearer: string) =>
+      request(app).get('/api/v1/bgtask/1/idle/x').set('Authorization', `Bearer ${bearer}`);
+    try {
+      // Authenticated: the job does not exist.
+      await get(token(undefined, { issuer: 'auth.internal', audience: 'queue-api' })).expect(404);
+      await get(token(undefined, { issuer: 'other', audience: 'queue-api' })).expect(401);
+      await get(token(undefined, { issuer: 'auth.internal', audience: 'other-api' })).expect(401);
+      await get(token()).expect(401);
+      // External tokens have no issuer or audience configured here, so they still pass.
+      await get(token(SECRET_EXTERNAL)).expect(404);
+    } finally {
+      await manager.close();
+    }
+  });
+});
+
 describe('health without Redis', () => {
   // A real unreachable Redis is not used here: closing a BullMQ connection that never
   // connected leaves a late ECONNREFUSED rejection (BullMQ RedisConnection.close).
