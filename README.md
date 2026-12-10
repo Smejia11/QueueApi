@@ -22,7 +22,7 @@ POST /api/v1/bgtask ──► Redis (BullMQ) ──► worker ──► resultad
 | Validación | Joi; responde 400 con la lista de errores (`details`). JSON mal formado: 400. `queue`, `taskName` e `id` (en el cuerpo y en la URL) se validan contra una allowlist con [`express-validator-regex-timeout-sm`](https://github.com/Smejia11/express-validator-regex-timeout-sm) dentro de una regla de Joi (`src/routes/safe-pattern.ts`): longitud máxima antes de la regex, coincidencia completa, límite de tiempo con fallo cerrado y mensajes que nunca repiten el valor. |
 | Seguridad | Helmet, `Permissions-Policy`, CORS con lista blanca (403), rate limiting en `/api/v1`, cuerpo de hasta 100 KB. |
 | Dashboard | [bull-board](https://github.com/felixmosh/bull-board) en `/admin/queues` y estado de los workers en `/admin/workers`, detrás de HTTP Basic. Solo lectura por defecto. |
-| Operación | `GET /health` hace ping a Redis con timeout (200 o 503). Ante SIGTERM deja de aceptar peticiones, espera los trabajos en curso y cierra Redis. Logs JSON sin `Authorization`. |
+| Operación | `GET /health` hace ping a Redis con timeout (200 o 503). Ante SIGTERM deja de aceptar peticiones, espera los trabajos en curso y cierra Redis. Logs JSON sin `Authorization`. Cada respuesta lleva `X-Request-Id`: se acepta el del cliente solo si cumple la allowlist `[A-Za-z0-9._:-]+` de hasta 128 caracteres (la misma de ApiGateway, validada con `express-validator-regex-timeout-sm`); si no, se genera un UUID. |
 
 ## Uso
 

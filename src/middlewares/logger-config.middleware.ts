@@ -1,15 +1,14 @@
-import { randomUUID } from 'crypto';
 import pino from 'pino';
 import PinoHttp from 'pino-http';
 import logger from '../logger';
+import { requestIdFor } from './request-id';
 
-/** Accepts a caller's X-Request-Id or generates one, and always returns it. */
+/** Accepts a caller's X-Request-Id when it is in the allowlist, otherwise generates one; always returns it. */
 export const loggerMiddleware = () =>
   PinoHttp({
     logger,
     genReqId(req, res) {
-      const incoming = req.headers['x-request-id'];
-      const id = typeof incoming === 'string' && incoming.length <= 128 ? incoming : randomUUID();
+      const id = requestIdFor(req.headers['x-request-id']);
       res.setHeader('X-Request-Id', id);
       return id;
     },
