@@ -19,7 +19,7 @@
     "@bull-board/api": "^9.14.0",
     "@bull-board/express": "^9.14.0",
     "@hapi/boom": "^10.0.1",
-    "bullmq": "^5.81.6",
+    "bullmq": "^6.7.12",
     "compression": "^1.8.2",
     "cors": "^2.8.6",
     "express": "^5.3.0",
