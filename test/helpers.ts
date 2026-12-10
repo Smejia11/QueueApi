@@ -22,7 +22,12 @@ export function testConfig(overrides: Record<string, string> = {}): AppConfig {
 }
 
 export function token(secret = SECRET, options: jwt.SignOptions = {}) {
-  return jwt.sign({ sub: 'user-1' }, secret, { expiresIn: '5m', ...options });
+  return tokenFor('user-1', secret, options);
+}
+
+/** A token for another client (`sub`), or without `sub` when it is undefined. */
+export function tokenFor(sub: string | undefined, secret = SECRET, options: jwt.SignOptions = {}) {
+  return jwt.sign(sub === undefined ? { role: 'svc' } : { sub }, secret, { expiresIn: '5m', ...options });
 }
 
 export async function eventually<T>(read: () => Promise<T>, done: (value: T) => boolean, timeoutMs = 5000) {
