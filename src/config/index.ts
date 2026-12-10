@@ -1,8 +1,15 @@
 export type Env = Record<string, string | undefined>;
 
+/** HMAC algorithms only: the secret is shared, so asymmetric algorithms (and "none") are refused. */
+export type JwtAlgorithm = 'HS256' | 'HS384' | 'HS512';
+
 export interface JwtConfig {
   secret: string;
-  algorithm: string;
+  algorithm: JwtAlgorithm;
+  /** When set, tokens must carry this `iss`. */
+  issuer?: string;
+  /** When set, tokens must carry this `aud`. */
+  audience?: string;
 }
 
 export interface AppConfig {
@@ -56,6 +63,38 @@ function required(env: Env, name: string): string {
   return value;
 }
 
+// RFC 7518, section 3.2: an HMAC key must be at least as long as the hash output.
+const HMAC_MIN_BYTES: Record<JwtAlgorithm, number> = { HS256: 32, HS384: 48, HS512: 64 };
+
+function isJwtAlgorithm(value: string): value is JwtAlgorithm {
+  return Object.prototype.hasOwnProperty.call(HMAC_MIN_BYTES, value);
+}
+
+/** Reads one token type (`suffix` is '' or '_SERVICES'). */
+function jwtConfig(env: Env, suffix: string): JwtConfig {
+  const secretName = `JWT_SECRET${suffix}`;
+  const algorithmName = `JWT_ALGORITHM${suffix}`;
+  const secret = required(env, secretName);
+  const algorithm = env[algorithmName] || 'HS256';
+  if (!isJwtAlgorithm(algorithm))
+    throw new Error(`${algorithmName} must be one of ${Object.keys(HMAC_MIN_BYTES).join(', ')}.`);
+  const minBytes = HMAC_MIN_BYTES[algorithm];
+  if (Buffer.byteLength(secret, 'utf8') < minBytes)
+    throw new Error(`${secretName} must have at least ${minBytes} bytes for ${algorithm}.`);
+  const issuer = env[`JWT_ISSUER${suffix}`] || undefined;
+  const audience = env[`JWT_AUDIENCE${suffix}`] || undefined;
+  return { secret, algorithm, ...(issuer ? { issuer } : {}), ...(audience ? { audience } : {}) };
+}
+
+function tokens(env: Env): AppConfig['tokens'] {
+  const jwt = jwtConfig(env, '');
+  const jwtExternal = jwtConfig(env, '_SERVICES');
+  // With one secret, a token for external services would also pass as an internal token.
+  if (jwt.secret === jwtExternal.secret)
+    throw new Error('JWT_SECRET and JWT_SECRET_SERVICES must be different.');
+  return { jwt, jwtExternal };
+}
+
 function integer(env: Env, name: string, fallback: number, min = 0): number {
   const raw = env[name];
   if (raw === undefined || raw === '') return fallback;
@@ -99,16 +138,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
       failedRetentionSeconds: integer(env, 'JOB_FAILED_RETENTION_SECONDS', 7 * 24 * 60 * 60),
       concurrency: integer(env, 'WORKER_CONCURRENCY', 8, 1),
     },
-    tokens: {
-      jwt: {
-        secret: required(env, 'JWT_SECRET'),
-        algorithm: env.JWT_ALGORITHM || 'HS256',
-      },
-      jwtExternal: {
-        secret: required(env, 'JWT_SECRET_SERVICES'),
-        algorithm: env.JWT_ALGORITHM_SERVICES || 'HS256',
-      },
-    },
+    tokens: tokens(env),
     dashboard: dashboard(env),
   };
 }

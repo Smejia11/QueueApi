@@ -2,8 +2,9 @@ import { randomUUID } from 'crypto';
 import jwt from 'jsonwebtoken';
 import { AppConfig, loadConfig } from '../src/config';
 
-export const SECRET = 'internal-secret';
-export const SECRET_EXTERNAL = 'external-secret';
+// At least 32 bytes: loadConfig refuses shorter HS256 secrets.
+export const SECRET = 'internal-secret-for-tests-0123456789';
+export const SECRET_EXTERNAL = 'external-secret-for-tests-0123456789';
 
 /** Real Redis (local or the CI service); a unique prefix isolates every run. */
 export function testConfig(overrides: Record<string, string> = {}): AppConfig {
