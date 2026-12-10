@@ -23,7 +23,7 @@
     "compression": "^1.8.2",
     "cors": "^2.8.6",
     "express": "^4.22.3",
-    "express-rate-limit": "^7.5.1",
+    "express-rate-limit": "^8.7.5",
     "express-validator-regex-timeout-sm": "^1.0.6",
     "fflate": "^0.8.3",
     "helmet": "^8.3.0",
