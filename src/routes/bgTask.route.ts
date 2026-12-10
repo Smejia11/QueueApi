@@ -1,5 +1,6 @@
 import boom from '@hapi/boom';
 import express, { Request } from 'express';
+import type { AuthUser } from '../auth/strategies/jwt.strategy';
 import { QueueManager, StatesBgTask, TaskOptions } from '../queues/queue-manager';
 import { createTaskSchema, taskParamsSchema } from './validations';
 import { buildXlsx } from './xlsx';
@@ -12,7 +13,7 @@ function requireQueue(manager: QueueManager, queue: string) {
 async function findTask(manager: QueueManager, req: Request) {
   const { id, queue } = await taskParamsSchema.validateAsync(req.params);
   requireQueue(manager, queue);
-  const task = await manager.get(queue, id);
+  const task = await manager.get(queue, id, (req.user as AuthUser).owner);
   if (!task) throw boom.notFound(`Job ${id} not found in queue ${queue}`);
   return task;
 }
@@ -29,15 +30,12 @@ export function bgTaskRouter(manager: QueueManager) {
       abortEarly: false,
     });
     requireQueue(manager, queue);
-    const requestedBy = (req.user as { sub?: unknown } | undefined)?.sub;
+    const { sub, owner } = req.user as AuthUser;
     const task = await manager.add(
       queue,
       taskName,
       data,
-      {
-        _ip: req.ip ?? 'unknown',
-        ...(typeof requestedBy === 'string' ? { _requestedBy: requestedBy } : {}),
-      },
+      { _ip: req.ip ?? 'unknown', _requestedBy: sub, _owner: owner },
       options as TaskOptions,
     );
     res.json(task);

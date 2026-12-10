@@ -29,7 +29,10 @@ export interface TaskResponse {
 /** Server-side metadata stored with the job; keys starting with "_" are reserved and never returned. */
 export interface TaskMeta {
   _ip: string;
-  _requestedBy?: string;
+  /** The token's `sub`. */
+  _requestedBy: string;
+  /** `<token type>:<sub>`: only this client can read the job. */
+  _owner: string;
 }
 
 export interface QueueStatus {
@@ -63,6 +66,9 @@ const STATES: Record<string, StatesBgTask> = {
   completed: StatesBgTask.COMPLETED,
   failed: StatesBgTask.ERROR,
 };
+
+/** What a client sees when its job failed; the cause is only in the logs. */
+export const FAILED_MESSAGE = 'The job failed. Quote the job id to the operators for details.';
 
 function publicPayload(data: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(data ?? {}).filter(([key]) => !key.startsWith('_')));
@@ -148,13 +154,18 @@ export class QueueManager {
     return this.toResponse(queueName, job);
   }
 
-  async get(queueName: string, id: string): Promise<TaskResponse | null> {
+  /**
+   * The job, or null when it does not exist or belongs to another client: both look
+   * the same to the caller, so a client cannot learn which job ids exist.
+   */
+  async get(queueName: string, id: string, owner: string): Promise<TaskResponse | null> {
     const queue = this.queue(queueName);
     // State first, job second: if the job finishes in between, the response shows
     // an older state with newer data, never COMPLETED without its result.
     const state = await queue.getJobState(id);
     const job = await queue.getJob(id);
-    return job ? this.toResponse(queueName, job, state) : null;
+    if (!job || job.data?._owner !== owner) return null;
+    return this.toResponse(queueName, job, state);
   }
 
   private async toResponse(queueName: string, job: Job, rawState?: string): Promise<TaskResponse> {
@@ -167,7 +178,9 @@ export class QueueManager {
       payload: publicPayload(job.data),
       progress: job.progress,
       attemptsMade: job.attemptsMade,
-      error: job.failedReason || undefined,
+      // The reason can contain internal details (paths, queries, other systems' data):
+      // clients get a generic message; the worker logs the real error ("job attempt failed").
+      error: job.failedReason ? FAILED_MESSAGE : undefined,
       data: job.returnvalue ?? null,
     };
   }

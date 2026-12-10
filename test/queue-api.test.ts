@@ -5,7 +5,8 @@ import { strFromU8, unzipSync } from 'fflate';
 import request from 'supertest';
 import { QueueManager } from '../src/queues/queue-manager';
 import { createApp } from '../src/server';
-import { eventually, SECRET_EXTERNAL, testConfig, token } from './helpers';
+import { FAILED_MESSAGE } from '../src/queues/queue-manager';
+import { eventually, SECRET_EXTERNAL, testConfig, token, tokenFor } from './helpers';
 
 let flakyCalls = 0;
 const processors = {
@@ -205,12 +206,62 @@ describe('queue api', () => {
         async () => (await status('broken', body.id)).body,
         (task) => task.state === 'ERROR',
       );
-      assert.equal(failed.error, 'always fails');
+      // The real reason ('always fails') stays in the logs: it can contain internal details.
+      assert.equal(failed.error, FAILED_MESSAGE);
+      assert.ok(!JSON.stringify(failed).includes('always fails'));
       assert.equal(failed.attemptsMade, 3);
     });
 
     it('answers 404 for an unknown job id', async () => {
       await status('reports', '999999').expect(404);
+    });
+  });
+
+  describe('job ownership', () => {
+    const as = (bearerToken: string) => ({ Authorization: `Bearer ${bearerToken}` });
+
+    it('rejects tokens without a subject', async () => {
+      const res = await request(app)
+        .post('/api/v1/bgtask')
+        .set(as(tokenFor(undefined)))
+        .send({ queue: 'idle', taskName: 't', data: {} })
+        .expect(401);
+      // Both strategies report: the internal one rejects the missing sub, the external one the signature.
+      assert.match(res.body.message, /Token without subject/);
+    });
+
+    it("answers another client's job exactly like a missing one (404, same message)", async () => {
+      const { body } = await enqueue({
+        queue: 'reports',
+        taskName: 'sales',
+        data: { name: 'secret' },
+      }).expect(200);
+      await status('reports', body.id).expect(200);
+
+      const other = await request(app)
+        .get(`/api/v1/bgtask/${body.id}/reports/sales`)
+        .set(as(tokenFor('user-2')))
+        .expect(404);
+      assert.equal(other.body.message, `Job ${body.id} not found in queue reports`);
+      assert.ok(!JSON.stringify(other.body).includes('secret'));
+
+      const missing = await request(app).get('/api/v1/bgtask/999999/reports/sales').set(bearer()).expect(404);
+      assert.equal(missing.body.message, 'Job 999999 not found in queue reports');
+
+      await request(app)
+        .get(`/api/v1/bgtask/excel/${body.id}/reports/sales`)
+        .set(as(tokenFor('user-2')))
+        .expect(404);
+    });
+
+    it('treats the same sub in an external token as a different client', async () => {
+      const { body } = await enqueue({ queue: 'idle', taskName: 't', data: {} }).expect(200);
+      await request(app)
+        .get(`/api/v1/bgtask/${body.id}/idle/t`)
+        .set(as(tokenFor('user-1', SECRET_EXTERNAL)))
+        .expect(404);
+      const stored = await Job.fromId(manager['queues'].get('idle')!, body.id);
+      assert.equal(stored!.data._owner, 'jwt:user-1');
     });
   });
 
