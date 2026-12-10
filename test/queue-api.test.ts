@@ -85,6 +85,26 @@ describe('queue api', () => {
   });
 
   describe('enqueue', () => {
+    it('answers 400, not 500, when the body is missing or not JSON (Express 5: req.body is undefined)', async () => {
+      const required = '"queue" is required. "taskName" is required. "data" is required';
+      const noBody = await request(app).post('/api/v1/bgtask').set(bearer()).expect(400);
+      assert.equal(noBody.body.message, required);
+      const text = await request(app)
+        .post('/api/v1/bgtask')
+        .set(bearer())
+        .set('Content-Type', 'text/plain')
+        .send('queue=idle')
+        .expect(400);
+      assert.equal(text.body.message, required);
+    });
+
+    it('sends errors from async handlers to the error middleware (Express 5)', async () => {
+      // An invalid route parameter makes validateAsync() reject inside the handler.
+      const res = await request(app).get('/api/v1/bgtask/1/idle/bad%20name').set(bearer()).expect(400);
+      assert.equal(res.body.typeError, 'Bad Request');
+      assert.equal(res.body.idRequest, res.headers['x-request-id']);
+    });
+
     it('creates a job and never echoes server metadata or the token', async () => {
       const data = { name: 'Tom & Jerry <ok>' };
       const res = await enqueue({ queue: 'idle', taskName: 'report', data }).expect(200);
