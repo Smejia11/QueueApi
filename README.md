@@ -143,7 +143,7 @@ Seguridad:
 ## Pruebas
 
 ```bash
-npm test            # 43 pruebas (node:test + Supertest) contra Redis real
+npm test            # 53 pruebas (node:test + Supertest) contra Redis real
 npm run lint
 npm run typecheck
 ```

@@ -1,13 +1,8 @@
 import boom from '@hapi/boom';
-import express, { NextFunction, Request, RequestHandler, Response } from 'express';
+import express, { Request } from 'express';
 import { QueueManager, StatesBgTask, TaskOptions } from '../queues/queue-manager';
 import { createTaskSchema, taskParamsSchema } from './validations';
 import { buildXlsx } from './xlsx';
-
-const asyncHandler =
-  (handler: (req: Request, res: Response) => Promise<unknown>): RequestHandler =>
-  (req: Request, res: Response, next: NextFunction) =>
-    handler(req, res).catch(next);
 
 function requireQueue(manager: QueueManager, queue: string) {
   if (!manager.has(queue))
@@ -22,55 +17,50 @@ async function findTask(manager: QueueManager, req: Request) {
   return task;
 }
 
+// Express 5 passes a rejected promise from an async handler to the error middleware,
+// so the handlers below need no wrapper.
 export function bgTaskRouter(manager: QueueManager) {
   const router = express.Router();
 
-  router.post(
-    '/',
-    asyncHandler(async (req, res) => {
-      const { queue, taskName, data, options } = await createTaskSchema.validateAsync(req.body, {
-        abortEarly: false,
-      });
-      requireQueue(manager, queue);
-      const requestedBy = (req.user as { sub?: unknown } | undefined)?.sub;
-      const task = await manager.add(
-        queue,
-        taskName,
-        data,
-        {
-          _ip: req.ip ?? 'unknown',
-          ...(typeof requestedBy === 'string' ? { _requestedBy: requestedBy } : {}),
-        },
-        options as TaskOptions,
-      );
-      res.json(task);
-    }),
-  );
+  router.post('/', async (req, res) => {
+    // Express 5 leaves req.body undefined when the request has no JSON body; validate it as {}
+    // so a missing body is a 400 listing the required fields, as before, not a 500.
+    const { queue, taskName, data, options } = await createTaskSchema.validateAsync(req.body ?? {}, {
+      abortEarly: false,
+    });
+    requireQueue(manager, queue);
+    const requestedBy = (req.user as { sub?: unknown } | undefined)?.sub;
+    const task = await manager.add(
+      queue,
+      taskName,
+      data,
+      {
+        _ip: req.ip ?? 'unknown',
+        ...(typeof requestedBy === 'string' ? { _requestedBy: requestedBy } : {}),
+      },
+      options as TaskOptions,
+    );
+    res.json(task);
+  });
 
-  router.get(
-    '/:id/:queue/:taskName',
-    asyncHandler(async (req, res) => {
-      res.json(await findTask(manager, req));
-    }),
-  );
+  router.get('/:id/:queue/:taskName', async (req, res) => {
+    res.json(await findTask(manager, req));
+  });
 
   /** Downloads the job result as .xlsx; expects the worker to return { data: rows[][] }. */
-  router.get(
-    '/excel/:id/:queue/:taskName',
-    asyncHandler(async (req, res) => {
-      const task = await findTask(manager, req);
-      if (task.state !== StatesBgTask.COMPLETED) return void res.json(task);
+  router.get('/excel/:id/:queue/:taskName', async (req, res) => {
+    const task = await findTask(manager, req);
+    if (task.state !== StatesBgTask.COMPLETED) return void res.json(task);
 
-      const rows = (task.data as { data?: unknown } | null)?.data;
-      if (!Array.isArray(rows) || !rows.every(Array.isArray))
-        throw boom.badData('The job result has no tabular data (expected { data: rows[][] })');
+    const rows = (task.data as { data?: unknown } | null)?.data;
+    if (!Array.isArray(rows) || !rows.every(Array.isArray))
+      throw boom.badData('The job result has no tabular data (expected { data: rows[][] })');
 
-      const file = buildXlsx(rows);
-      res.setHeader('Content-Disposition', 'attachment; filename=reporte.xlsx');
-      res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-      res.send(file);
-    }),
-  );
+    const file = buildXlsx(rows);
+    res.setHeader('Content-Disposition', 'attachment; filename=reporte.xlsx');
+    res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.send(file);
+  });
 
   return router;
 }
