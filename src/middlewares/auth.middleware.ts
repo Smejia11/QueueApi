@@ -27,14 +27,3 @@ export function authenticate(passport: PassportInstance, strategies: string[]) {
       },
     )(req, res, next);
 }
-
-/** Use after authenticate: the role comes from the verified token, never from a header. */
-export function checkRoles(roles: string[]) {
-  return (req: Request, _res: Response, next: NextFunction) => {
-    const role = (req.user as { role?: unknown } | undefined)?.role;
-    if (typeof role === 'string' && roles.includes(role)) next();
-    else next(boom.forbidden('Insufficient role'));
-  };
-}
-
-export const checkAdminRole = checkRoles(['admin']);

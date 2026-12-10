@@ -7,7 +7,8 @@ import { buildXlsx } from './xlsx';
 
 function requireQueue(manager: QueueManager, queue: string) {
   if (!manager.has(queue))
-    throw boom.notFound(`Queue ${queue} has no worker. Available: ${manager.queueNames().join(', ')}`);
+    // The names of the other queues are not listed: they are internal.
+    throw boom.notFound(`Queue ${queue} has no worker`);
 }
 
 async function findTask(manager: QueueManager, req: Request) {
