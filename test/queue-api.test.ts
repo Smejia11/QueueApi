@@ -66,6 +66,15 @@ describe('queue api', () => {
         .expect(401);
     });
 
+    it('echoes an allowed X-Request-Id and replaces any other with a UUID', async () => {
+      const kept = await request(app).get('/').set('X-Request-Id', 'trace.v1:abc-123').expect(200);
+      assert.equal(kept.headers['x-request-id'], 'trace.v1:abc-123');
+      const replaced = await request(app).get('/').set('X-Request-Id', '<img src=x>').expect(200);
+      assert.match(replaced.headers['x-request-id'], /^[0-9a-f-]{36}$/);
+      const tooLong = await request(app).get('/').set('X-Request-Id', 'x'.repeat(129)).expect(200);
+      assert.match(tooLong.headers['x-request-id'], /^[0-9a-f-]{36}$/);
+    });
+
     it('accepts tokens issued to external services', async () => {
       await request(app)
         .post('/api/v1/bgtask')
