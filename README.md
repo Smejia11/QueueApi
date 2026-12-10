@@ -26,7 +26,7 @@ POST /api/v1/bgtask ──► Redis (BullMQ) ──► worker ──► resultad
 
 ## Uso
 
-Requisitos: Node.js 20.19+ y Redis.
+Requisitos: Node.js 22+ y Redis.
 
 ```bash
 npm ci
@@ -157,7 +157,7 @@ Las pruebas levantan workers reales y usan un prefijo de Redis distinto por ejec
 - `/health` con Redis caído
 - dashboard: credenciales, bloqueo tras intentos fallidos, modo solo lectura y estado de workers (activos, pausados o ausentes)
 
-En GitHub Actions corren con un contenedor de Redis en Node 20 y 22, y otro job construye la imagen Docker.
+En GitHub Actions corren con un contenedor de Redis en Node 22 y 24, y otro job construye la imagen Docker. Los workflows tienen token de solo lectura, acciones fijadas por SHA y límite de tiempo; CodeQL analiza el código y los workflows, y Dependabot propone actualizaciones de npm, de las acciones y de la imagen base de Docker (con 7 días de espera para versiones nuevas).
 
 ## Licencia
 
