@@ -27,7 +27,7 @@
     "express-validator-regex-timeout-sm": "^1.0.6",
     "fflate": "^0.8.3",
     "helmet": "^8.3.0",
-    "ioredis": "^5.11.1",
+    "ioredis": "^6.1.1",
     "joi": "^18.3.2",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
