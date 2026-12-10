@@ -123,7 +123,8 @@ describe('queue api', () => {
 
     it('answers 404 for a queue without worker', async () => {
       const res = await enqueue({ queue: 'ghost', taskName: 't', data: {} }).expect(404);
-      assert.match(res.body.message, /ghost has no worker/);
+      assert.equal(res.body.message, 'Queue ghost has no worker');
+      assert.ok(!res.body.message.includes('idle'), 'the other queues are not listed');
     });
 
     it('validates the body and lists every problem', async () => {
