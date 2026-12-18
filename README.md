@@ -221,6 +221,60 @@ Y en los logs del worker y de la petición, el mismo `trace_id`:
 | Demasiadas trazas | Muestreo: `OTEL_TRACES_SAMPLER=parentbased_traceidratio` y `OTEL_TRACES_SAMPLER_ARG=0.1`. |
 | Al apagar se pierden spans | El cierre (SIGTERM) espera los trabajos en curso y luego vacía la telemetría hasta 5 s; un apagado forzado (SIGKILL) no da tiempo. |
 
+### Evidencia de validación local
+
+Las siguientes capturas documentan una ejecución local de QueueApi con OpenTelemetry activado. Muestran el flujo HTTP → BullMQ → worker, la exportación de métricas a Prometheus y la inspección de trazas distribuidas en Jaeger.
+
+> Las imágenes deben estar en `docs/observability/images/`. Esta rama incluye los enlaces Markdown; los archivos binarios todavía deben añadirse al repositorio para que GitHub pueda renderizarlos.
+
+#### 1. Métricas de BullMQ en Prometheus
+
+![QueueApi metrics in Prometheus](docs/observability/images/01-prometheus-metrics.webp)
+
+La consulta `queue_api_jobs_completed_total` devuelve una serie para `service_name="queue-api"`, `messaging_system="bullmq"`, `messaging_destination_name="testQueue"` y `messaging_operation_name="process"`, con valor observado de `1`. La consulta `queue_api_jobs_active` muestra `0` después de finalizar el trabajo. Esto demuestra que el SDK exportó métricas por OTLP, el Collector las recibió y Prometheus las expuso para consulta.
+
+#### 2. Encolado de un trabajo desde Postman
+
+![Enqueue job response in Postman](docs/observability/images/02-postman-enqueue-response.webp)
+
+La petición autenticada `POST /api/v1/bgtask` devuelve `200 OK` e incluye el identificador del trabajo (`4`), la cola `testQueue` y el nombre de tarea `sendWelcomeEmail`. El token aparece enmascarado en la captura.
+
+#### 3. Consulta del trabajo completado
+
+![Completed job in Postman](docs/observability/images/03-postman-job-completed.webp)
+
+La consulta del trabajo devuelve `200 OK` y `state: COMPLETED`, con progreso `100` y `attemptsMade: 1`. Esto confirma que BullMQ ejecutó el trabajo y que QueueApi permite consultar su resultado.
+
+#### 4. Estado operativo de los workers
+
+![BullMQ workers status in Postman](docs/observability/images/04-postman-workers-status.webp)
+
+La ruta `GET /admin/workers` responde `200 OK` mediante HTTP Basic Auth. La respuesta muestra la cola `testQueue`, estado `ok`, contadores y workers conectados. La contraseña aparece enmascarada.
+
+#### 5. Búsqueda de trazas en Jaeger
+
+![QueueApi traces in Jaeger](docs/observability/images/05-jaeger-trace-search.webp)
+
+Jaeger identifica el servicio `queue-api` y muestra cuatro trazas en el intervalo capturado. Se observan operaciones HTTP como `POST /api/v1/bgtask` y consultas de estado y administración. Las trazas de creación de trabajos duran aproximadamente 20 segundos, coherentes con la duración simulada por el worker de demostración.
+
+#### 6. Detalle de la traza distribuida
+
+![Distributed trace detail in Jaeger](docs/observability/images/06-jaeger-trace-detail.webp)
+
+El detalle de `POST /api/v1/bgtask` muestra nueve spans y una duración aproximada de `20.04 s`. El árbol presenta el span HTTP de entrada, el handler, el span productor `send testQueue`, operaciones Redis instrumentadas y el span consumidor `process testQueue`. La jerarquía permite inspeccionar el recorrido desde la petición HTTP hasta el procesamiento asíncrono de BullMQ.
+
+#### Resultado observado
+
+| Componente | Evidencia | Resultado |
+| --- | --- | --- |
+| OpenTelemetry SDK | Métricas y spans de `queue-api` | Generación de telemetría observada |
+| OTLP / Collector | Métricas visibles en Prometheus | Pipeline de métricas operativo |
+| BullMQ | Trabajo de `testQueue` | `COMPLETED`, progreso `100` |
+| Prometheus | `queue_api_jobs_completed_total` | Valor observado: `1` en la serie capturada |
+| Jaeger | Traza `POST /api/v1/bgtask` | 9 spans, duración aproximada de `20.04 s` |
+
+**Alcance de la evidencia:** estas capturas corresponden a una validación local de desarrollo. No son una prueba de carga ni una certificación de preparación para producción. Antes de un despliegue real deben revisarse muestreo, cardinalidad, retención, protección de atributos, disponibilidad y seguridad del Collector y de los backends.
+
 ## Configuración
 
 | Variable | Por defecto | Descripción |
