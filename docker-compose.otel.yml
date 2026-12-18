@@ -1,0 +1,36 @@
+# Optional local observability stack. The API runs without it (OTEL_ENABLED=false).
+#   docker compose -f docker-compose.otel.yml up -d
+# Then start the API with OTEL_ENABLED=true (see README, "Observabilidad").
+#   Jaeger UI:   http://localhost:16686
+#   Prometheus:  http://localhost:9090
+services:
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.123.0
+    command: ['--config=/etc/otelcol/config.yaml']
+    volumes:
+      - ./observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - '4317:4317' # OTLP gRPC
+      - '4318:4318' # OTLP HTTP
+    depends_on:
+      - jaeger
+
+  jaeger:
+    image: jaegertracing/jaeger:2.5.0
+    ports:
+      - '16686:16686' # UI
+
+  prometheus:
+    image: prom/prometheus:v3.3.0
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - '9090:9090'
+    depends_on:
+      - otel-collector
+
+  # Convenience: the API also needs Redis.
+  redis:
+    image: redis:7-alpine
+    ports:
+      - '6379:6379'
