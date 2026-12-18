@@ -221,6 +221,33 @@ Y en los logs del worker y de la petición, el mismo `trace_id`:
 | Demasiadas trazas | Muestreo: `OTEL_TRACES_SAMPLER=parentbased_traceidratio` y `OTEL_TRACES_SAMPLER_ARG=0.1`. |
 | Al apagar se pierden spans | El cierre (SIGTERM) espera los trabajos en curso y luego vacía la telemetría hasta 5 s; un apagado forzado (SIGKILL) no da tiempo. |
 
+### Evidencia de validación local
+
+Se ejecutó una validación local de la instrumentación con OpenTelemetry en QueueApi. Las capturas de pantalla aportadas muestran el flujo HTTP → BullMQ → worker, la exportación de métricas a Prometheus y la inspección de trazas en Jaeger.
+
+> **Capturas:** los archivos de imagen deben agregarse en `docs/observability/images/` con los nombres indicados abajo. El README documenta qué demuestra cada evidencia; las imágenes todavía no están incluidas en este commit.
+
+| Captura | Qué demuestra |
+| --- | --- |
+| `01-prometheus-metrics.webp` | Prometheus muestra `queue_api_jobs_completed_total` para `service_name="queue-api"`, `messaging_system="bullmq"`, `messaging_destination_name="testQueue"` y `messaging_operation_name="process"`. El valor observado en la captura es `1`. La métrica `queue_api_jobs_active` aparece en `0` después del procesamiento. |
+| `02-postman-enqueue-response.webp` | La petición autenticada `POST /api/v1/bgtask` devuelve `200 OK` e incluye el identificador del trabajo, la cola `testQueue` y el nombre de la tarea. |
+| `03-postman-job-completed.webp` | La consulta del trabajo devuelve `200 OK`, estado `COMPLETED`, progreso `100` y un intento registrado. |
+| `04-postman-workers-status.webp` | `GET /admin/workers`, con HTTP Basic Auth, devuelve el estado de la cola `testQueue`, sus contadores y la información de los workers conectados. |
+| `05-jaeger-trace-search.webp` | Jaeger identifica el servicio `queue-api` y muestra cuatro trazas, incluidas solicitudes de encolado y consulta de estado. |
+| `06-jaeger-trace-detail.webp` | El detalle de `POST /api/v1/bgtask` muestra nueve spans y una duración aproximada de `20.04 s`. En el árbol se observa el span HTTP, el handler, `send testQueue`, operaciones Redis y `process testQueue`. |
+
+#### Resultado observado
+
+| Componente | Resultado |
+| --- | --- |
+| OpenTelemetry SDK | Generación de métricas y spans de `queue-api` observada. |
+| OTLP / Collector | Métricas exportadas y consultables en Prometheus. |
+| BullMQ | Trabajo de `testQueue` completado, con progreso `100`. |
+| Prometheus | `queue_api_jobs_completed_total = 1` en la serie capturada. |
+| Jaeger | Traza HTTP con 9 spans y duración aproximada de `20.04 s`. |
+
+**Alcance:** estas capturas corresponden a una validación local de desarrollo. No constituyen una prueba de carga ni una certificación de preparación para producción. Antes de un despliegue real deben revisarse muestreo, cardinalidad, retención, protección de atributos, disponibilidad y seguridad del Collector y de los backends.
+
 ## Configuración
 
 | Variable | Por defecto | Descripción |
