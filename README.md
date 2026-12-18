@@ -23,6 +23,7 @@ POST /api/v1/bgtask ──► Redis (BullMQ) ──► worker ──► resultad
 | Validación | Joi; responde 400 con la lista de errores (`details`). JSON mal formado: 400. `queue`, `taskName` e `id` (en el cuerpo y en la URL) se validan contra una allowlist con [`express-validator-regex-timeout-sm`](https://github.com/Smejia11/express-validator-regex-timeout-sm) dentro de una regla de Joi (`src/routes/safe-pattern.ts`): longitud máxima antes de la regex, coincidencia completa, límite de tiempo con fallo cerrado y mensajes que nunca repiten el valor. |
 | Seguridad | Helmet, `Permissions-Policy`, CORS con lista blanca (403), rate limiting en `/api/v1`, cuerpo de hasta 100 KB. |
 | Dashboard | [bull-board](https://github.com/felixmosh/bull-board) en `/admin/queues` y estado de los workers en `/admin/workers`, detrás de HTTP Basic. Solo lectura por defecto. |
+| Observabilidad | OpenTelemetry opcional (`OTEL_ENABLED`): trazas HTTP → cola → worker en un solo trace, métricas y logs correlacionados por OTLP. Ver [Observabilidad](#observabilidad-opentelemetry). |
 | Operación | `GET /health` hace ping a Redis con timeout (200 o 503). Ante SIGTERM deja de aceptar peticiones, espera los trabajos en curso y cierra Redis. Logs JSON sin `Authorization`. Cada respuesta lleva `X-Request-Id`: se acepta el del cliente solo si cumple la allowlist `[A-Za-z0-9._:-]+` de hasta 128 caracteres (la misma de ApiGateway, validada con `express-validator-regex-timeout-sm`); si no, se genera un UUID. |
 
 ## Uso
@@ -120,6 +121,106 @@ Seguridad:
 - **Solo lectura** por defecto: reintentar, promover o limpiar trabajos desde la UI requiere `DASHBOARD_READ_ONLY=false`.
 - HTTP Basic envía las credenciales en cada petición: en producción, sirve el dashboard solo por HTTPS.
 
+## Observabilidad (OpenTelemetry)
+
+Trazas, métricas y (opcionalmente) logs con [OpenTelemetry](https://opentelemetry.io/), sin depender de ningún proveedor: la API exporta OTLP y el destino (Jaeger, Grafana Tempo, un SaaS…) se decide en el Collector. **Está apagado por defecto** (`OTEL_ENABLED=false`): la API funciona igual sin Collector.
+
+```
+ cliente ──HTTP──► Express API ─────────────── span SERVER  "POST /api/v1/bgtask"
+                       │                                     │
+                   QueueManager.add ────────── span PRODUCER "send <cola>"
+                       │   traceparent → job.data._otel      │
+                       ▼                                     │ (mismo trace)
+                 Redis / BullMQ  ◄──── spans CLIENT de ioredis (evalsha, …)
+                       │                                     │
+                   BullMQ Worker  ─────────── span CONSUMER "process <cola>" (uno por intento)
+                       │
+                       ▼   OTLP (http/protobuf, http/json o grpc)
+            OpenTelemetry Collector ──► Jaeger / Grafana Tempo (trazas)
+                                    ──► Prometheus (métricas)
+                                    ──► debug / backend de logs (logs)
+```
+
+### Qué se instrumenta
+
+| Señal | Origen | Detalle |
+| --- | --- | --- |
+| HTTP | `@opentelemetry/instrumentation-http` + `-express` | Span `SERVER` nombrado con la **plantilla de la ruta** (`GET /api/v1/bgtask/:id/:queue/:taskName`), con `http.request.method`, `http.route`, `http.response.status_code` y `error.type`. No se guardan cabeceras (ni `Authorization` ni cookies) ni cuerpos. `GET /health` no se traza (ruido de las sondas). Los middlewares (helmet, cors…) no generan spans propios. |
+| Redis | `@opentelemetry/instrumentation-ioredis` | Solo comandos dentro de una petición o de un trabajo (`requireParentSpan`), para no trazar el sondeo constante de BullMQ. `db.statement` lleva solo el nombre del comando: los argumentos contienen los datos del trabajo. |
+| BullMQ | `src/telemetry/bullmq.ts` (manual) | Span `PRODUCER` `send <cola>` al encolar y span `CONSUMER` `process <cola>` por cada intento, hijo del productor. Atributos: `messaging.system=bullmq`, `messaging.destination.name`, `messaging.message.id` (id del trabajo), `messaging.bullmq.job.name`, `messaging.bullmq.job.attempt`, y en fallos `error.type`, la excepción y `queue_api.job.final_failure`. El payload nunca se copia a los spans. |
+| Métricas | SDK + `src/telemetry/bullmq.ts` | `http.server.request.duration` (por `http.route`, no por URL), `messaging.client.sent.messages`, `messaging.process.duration` (s), `queue_api.jobs.completed`, `queue_api.jobs.failed` y `queue_api.jobs.active`. Atributos acotados: sistema, cola (solo colas registradas), operación, `error.type` y `queue_api.job.final_failure`; nunca `taskName`, ids ni datos del cliente. |
+| Logs | Pino (`src/logger.ts`) | Cada registro escrito dentro de un span activo lleva `trace_id`, `span_id` y `trace_flags`. Con OTel apagado los logs quedan igual que antes. Con `OTEL_LOGS_EXPORTER=otlp` se exportan también por OTLP (instrumentación de Pino), además de stdout. |
+
+### Propagación del contexto a los workers
+
+La instrumentación de Redis ve comandos, no trabajos: por sí sola no une la petición que encola con el worker que procesa. Por eso:
+
+1. `QueueManager.add` abre el span `send <cola>` e inyecta el contexto W3C (`traceparent`, `tracestate`) en la clave reservada `_otel` de `job.data`. Como los demás metadatos del servidor (`_ip`, `_owner`…), va después de los datos del cliente (no se puede suplantar) y nunca se devuelve en la API. Con OTel apagado se guarda `{}`.
+2. El worker envuelve cada procesador (`traceProcessor`): extrae `_otel` y ejecuta el intento dentro del span `process <cola>`, hijo del productor. Los logs y los comandos de Redis del procesador quedan en ese span.
+3. Cada reintento es un span `process` más bajo el mismo productor, con su número de intento; los fallidos quedan en estado `ERROR`.
+
+Limitaciones:
+
+- Se usa relación padre-hijo (un solo trace por petición) en lugar de *span links*. Un trabajo retrasado o reintentado horas después alarga la duración aparente del trace.
+- Los trabajos creados fuera de `QueueManager.add` (por ejemplo, desde otro servicio o con un cliente de BullMQ directo) no traen `_otel`: su span `process` empieza un trace nuevo. Un reintento manual desde el dashboard reutiliza el contexto original.
+- Los eventos de BullMQ fuera del procesador (`stalled`, movimiento a `failed` tras el último intento) no generan spans.
+- BullMQ trae su propia interfaz de telemetría (`telemetry`, paquete `bullmq-otel`); no se usa para no depender de un paquete externo más y para controlar qué atributos se registran. Migrar a ella es posible sin cambiar el resto.
+
+### Arrancar en local con el Collector
+
+```bash
+docker compose -f docker-compose.otel.yml up -d   # Collector, Jaeger, Prometheus y Redis
+```
+
+```bash
+OTEL_ENABLED=true npm run dev                      # o ponlo en .env
+```
+
+Envía un trabajo (ver [Encolar](#encolar)) y abre:
+
+- **Jaeger** en http://localhost:16686: servicio `queue-api`. Para usar **Grafana Tempo**, cambia el exportador `otlp/jaeger` de `observability/otel-collector.yaml` por el endpoint OTLP de Tempo; la API no cambia.
+- **Prometheus** en http://localhost:9090, por ejemplo `histogram_quantile(0.95, sum by (le, http_route) (rate(http_server_request_duration_seconds_bucket[5m])))` o `sum by (messaging_destination_name) (rate(queue_api_jobs_failed_total[5m]))`. Los nombres llevan `_` en lugar de `.` y sufijos de unidad, según la conversión de Prometheus.
+
+En producción, apunta `OTEL_EXPORTER_OTLP_ENDPOINT` a tu Collector y pon las credenciales del backend (si las hay) en `OTEL_EXPORTER_OTLP_HEADERS` como secreto de la plataforma.
+
+### Ejemplo: traza HTTP (ilustrativo)
+
+```
+GET /api/v1/bgtask/:id/:queue/:taskName        SERVER  12 ms  http.response.status_code=200
+├─ router - /api/v1/bgtask                     INTERNAL
+│  └─ request handler - /:id/:queue/:taskName  INTERNAL
+├─ evalsha                                     CLIENT  db.system=redis (getJobState)
+└─ hgetall                                     CLIENT  db.system=redis (getJob)
+```
+
+### Ejemplo: traza distribuida de BullMQ con un reintento (ilustrativo)
+
+```
+POST /api/v1/bgtask                  SERVER    trace 4bf92f35…  http.route=/api/v1/bgtask
+└─ send reports                      PRODUCER  messaging.message.id=42
+   ├─ evalsha                        CLIENT    (Queue.add)
+   ├─ process reports                CONSUMER  attempt=1  ERROR  error.type=TypeError  final_failure=false
+   └─ process reports                CONSUMER  attempt=2  OK
+```
+
+Y en los logs del worker y de la petición, el mismo `trace_id`:
+
+```json
+{"level":30,"msg":"POST / 200","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","span_id":"00f067aa0ba902b7","trace_flags":"01", "...": "..."}
+```
+
+### Solución de problemas
+
+| Síntoma | Causa probable |
+| --- | --- |
+| No llega nada | `OTEL_ENABLED` no es `true`, o `OTEL_SDK_DISABLED=true`. Con `OTEL_LOG_LEVEL=debug` el SDK muestra qué instrumentaciones aplicó y los errores de exportación. |
+| Errores `ECONNREFUSED` al exportar | El Collector no escucha en `OTEL_EXPORTER_OTLP_ENDPOINT`. Con `grpc` el puerto es 4317, con `http/*` 4318. La API sigue funcionando; solo se pierde la telemetría. |
+| Spans HTTP sin `http.route` o sin spans de Redis | El SDK arrancó tarde: `import './instrumentation'` debe ser la primera línea de `src/app.ts`. Si arrancas otro punto de entrada, usa `node --require ./DeployPackage/instrumentation.js …`. |
+| El span `process` está en otro trace | El trabajo no se encoló con `QueueManager.add` (no trae `_otel`), o el productor tenía OTel apagado. |
+| Logs sin `trace_id` | El log se escribió fuera de un span (arranque, eventos de BullMQ como `job attempt failed`). Es lo esperado. |
+| Demasiadas trazas | Muestreo: `OTEL_TRACES_SAMPLER=parentbased_traceidratio` y `OTEL_TRACES_SAMPLER_ARG=0.1`. |
+| Al apagar se pierden spans | El cierre (SIGTERM) espera los trabajos en curso y luego vacía la telemetría hasta 5 s; un apagado forzado (SIGKILL) no da tiempo. |
+
 ## Configuración
 
 | Variable | Por defecto | Descripción |
@@ -140,11 +241,21 @@ Seguridad:
 | `DASHBOARD_USER` / `DASHBOARD_PASSWORD` | — | Activan el dashboard (contraseña de 12+ caracteres). |
 | `DASHBOARD_PATH` | `/admin` | Prefijo de las rutas del dashboard. |
 | `DASHBOARD_READ_ONLY` | `true` | `false` permite acciones sobre los trabajos desde la UI. |
+| `OTEL_ENABLED` | `false` | Activa OpenTelemetry. Sin esto no se carga el SDK ni se necesita Collector. |
+| `OTEL_SERVICE_NAME` | `queue-api` | Nombre del servicio en las trazas y métricas. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` (SDK) | Dirección del Collector. |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | `http/protobuf`, `http/json` o `grpc`. |
+| `OTEL_EXPORTER_OTLP_HEADERS` | — | Credenciales del backend (`clave=valor,…`). Solo como secreto, nunca en archivos del repositorio. |
+| `OTEL_TRACES_EXPORTER` / `OTEL_METRICS_EXPORTER` | `otlp` | `otlp`, `console` o `none`. |
+| `OTEL_LOGS_EXPORTER` | `none` | `otlp` exporta también los logs de Pino. Con `none` los logs solo van a stdout (con `trace_id`). |
+| `OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG` | `parentbased_always_on` | Muestreo estándar del SDK. |
+
+El resto de variables estándar `OTEL_*` ([especificación](https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/)) las lee el SDK directamente.
 
 ## Pruebas
 
 ```bash
-npm test            # 53 pruebas (node:test + Supertest) contra Redis real
+npm test            # 71 pruebas (node:test + Supertest) contra Redis real
 npm run lint
 npm run typecheck
 ```
@@ -159,6 +270,7 @@ Las pruebas levantan workers reales y usan un prefijo de Redis distinto por ejec
 - CORS, cabeceras y rate limiting (429)
 - `/health` con Redis caído
 - dashboard: credenciales, bloqueo tras intentos fallidos, modo solo lectura y estado de workers (activos, pausados o ausentes)
+- OpenTelemetry, con exportadores en memoria (sin Collector): modo apagado, inicio único, spans HTTP con la plantilla de la ruta y sin credenciales, propagación petición → `send` → `process` (también en reintentos), métricas con atributos acotados, `trace_id`/`span_id` en Pino y vaciado de la telemetría al apagar
 
 En GitHub Actions corren con un contenedor de Redis en Node 22 y 24, y otro job construye la imagen Docker. Los workflows tienen token de solo lectura, acciones fijadas por SHA y límite de tiempo; CodeQL analiza el código y los workflows, y Dependabot propone actualizaciones de npm, de las acciones y de la imagen base de Docker (con 7 días de espera para versiones nuevas).
 
