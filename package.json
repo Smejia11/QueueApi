@@ -11,7 +11,7 @@
     "typecheck": "tsc -p tsconfig.test.json",
     "lint": "eslint .",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
-    "test": "NODE_ENV=test node --import tsx --test --test-concurrency=1 test/*.test.ts"
+    "test": "node --import tsx --import ./test/setup.ts --test --test-concurrency=1 test/*.test.ts"
   },
   "author": "",
   "license": "MIT",

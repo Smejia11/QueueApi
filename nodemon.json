@@ -1,5 +1,6 @@
 {
   "watch": ["src"],
   "ext": "ts,json",
-  "exec": "NODE_ENV=dev node -r ts-node/register --env-file=.env ./src/app.ts"
+  "env": { "NODE_ENV": "dev" },
+  "exec": "node -r ts-node/register --env-file=.env ./src/app.ts"
 }
