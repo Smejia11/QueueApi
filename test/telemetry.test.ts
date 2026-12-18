@@ -95,9 +95,11 @@ describe('telemetry enabled', () => {
     await shutdownTelemetry();
   });
 
-  it('starts once and sets the service name', () => {
+  it('starts once and names the service', () => {
     assert.equal(telemetryStarted(), true);
-    assert.equal(process.env.OTEL_SERVICE_NAME, 'queue-api');
+    const span = trace.getTracer('test').startSpan('resource') as unknown as ReadableSpan;
+    assert.equal(span.resource.attributes['service.name'], 'queue-api');
+    (span as unknown as { end(): void }).end();
   });
 
   it('traces HTTP requests with the route template, method and status, and no credentials', async () => {

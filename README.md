@@ -135,7 +135,7 @@ Trazas, métricas y (opcionalmente) logs con [OpenTelemetry](https://opentelemet
                        │                                     │
                    BullMQ Worker  ─────────── span CONSUMER "process <cola>" (uno por intento)
                        │
-                       ▼   OTLP (http/protobuf, http/json o grpc)
+                       ▼   OTLP sobre HTTP (http/protobuf o http/json)
             OpenTelemetry Collector ──► Jaeger / Grafana Tempo (trazas)
                                     ──► Prometheus (métricas)
                                     ──► debug / backend de logs (logs)
@@ -214,7 +214,7 @@ Y en los logs del worker y de la petición, el mismo `trace_id`:
 | Síntoma | Causa probable |
 | --- | --- |
 | No llega nada | `OTEL_ENABLED` no es `true`, o `OTEL_SDK_DISABLED=true`. Con `OTEL_LOG_LEVEL=debug` el SDK muestra qué instrumentaciones aplicó y los errores de exportación. |
-| Errores `ECONNREFUSED` al exportar | El Collector no escucha en `OTEL_EXPORTER_OTLP_ENDPOINT`. Con `grpc` el puerto es 4317, con `http/*` 4318. La API sigue funcionando; solo se pierde la telemetría. |
+| Errores `ECONNREFUSED` al exportar | El Collector no escucha en `OTEL_EXPORTER_OTLP_ENDPOINT`. El puerto OTLP/HTTP es 4318 (no 4317, que es gRPC). La API sigue funcionando; solo se pierde la telemetría. |
 | Spans HTTP sin `http.route` o sin spans de Redis | El SDK arrancó tarde: `import './instrumentation'` debe ser la primera línea de `src/app.ts`. Si arrancas otro punto de entrada, usa `node --require ./DeployPackage/instrumentation.js …`. |
 | El span `process` está en otro trace | El trabajo no se encoló con `QueueManager.add` (no trae `_otel`), o el productor tenía OTel apagado. |
 | Logs sin `trace_id` | El log se escribió fuera de un span (arranque, eventos de BullMQ como `job attempt failed`). Es lo esperado. |
@@ -244,13 +244,15 @@ Y en los logs del worker y de la petición, el mismo `trace_id`:
 | `OTEL_ENABLED` | `false` | Activa OpenTelemetry. Sin esto no se carga el SDK ni se necesita Collector. |
 | `OTEL_SERVICE_NAME` | `queue-api` | Nombre del servicio en las trazas y métricas. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` (SDK) | Dirección del Collector. |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | `http/protobuf`, `http/json` o `grpc`. |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | `http/protobuf` o `http/json`. `grpc` no está soportado (ver abajo). |
 | `OTEL_EXPORTER_OTLP_HEADERS` | — | Credenciales del backend (`clave=valor,…`). Solo como secreto, nunca en archivos del repositorio. |
 | `OTEL_TRACES_EXPORTER` / `OTEL_METRICS_EXPORTER` | `otlp` | `otlp`, `console` o `none`. |
 | `OTEL_LOGS_EXPORTER` | `none` | `otlp` exporta también los logs de Pino. Con `none` los logs solo van a stdout (con `trace_id`). |
 | `OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG` | `parentbased_always_on` | Muestreo estándar del SDK. |
 
-El resto de variables estándar `OTEL_*` ([especificación](https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/)) las lee el SDK directamente.
+También se respetan `OTEL_PROPAGATORS` (`tracecontext`, `baggage` o `none`), `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_EXPORTER_OTLP_<SEÑAL>_*`, `OTEL_BSP_*`, `OTEL_METRIC_EXPORT_INTERVAL`/`_TIMEOUT` y `OTEL_LOG_LEVEL` ([especificación](https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/)).
+
+El SDK se arma en `src/telemetry/index.ts` con los paquetes base (`sdk-trace`, `sdk-metrics`, `sdk-logs`) en lugar de `@opentelemetry/sdk-node`, que instala siempre los exportadores gRPC y con ellos `@grpc/grpc-js` y `protobufjs` (con una vulnerabilidad reportada por Snyk, CVE-2026-144580, sin versión corregida en la rama 7.x). Por eso OTLP va solo por HTTP: un Collector acepta ambos protocolos, así que en la práctica no se pierde nada. Los propagadores B3 tampoco están incluidos.
 
 ## Pruebas
 
