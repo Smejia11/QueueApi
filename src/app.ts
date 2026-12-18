@@ -1,8 +1,11 @@
+// Must stay the first import: telemetry patches http, express, ioredis and pino as they load.
+import './instrumentation';
 import { loadConfig } from './config';
 import logger from './logger';
 import { processors } from './queues/processors';
 import { QueueManager } from './queues/queue-manager';
 import { createApp } from './server';
+import { shutdownTelemetry } from './telemetry';
 
 const config = loadConfig();
 const manager = new QueueManager(config, processors);
@@ -15,13 +18,15 @@ const server = createApp(config, manager).listen(config.port, () => {
 });
 
 let closing = false;
-/** Stops taking requests, lets running jobs finish, closes Redis, then exits. */
+/** Stops taking requests, lets running jobs finish, closes Redis, flushes telemetry, then exits. */
 async function shutdown(code: number) {
   if (closing) return;
   closing = true;
   setTimeout(() => process.exit(code), 30_000).unref();
   server.close();
   await manager.close().catch((err) => logger.error({ err }, 'error while closing queues'));
+  // Last, so the spans of the jobs that just finished are exported too.
+  await shutdownTelemetry();
   process.exit(code);
 }
 
