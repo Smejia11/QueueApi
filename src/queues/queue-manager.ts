@@ -4,6 +4,7 @@ import { setTimeout as sleep } from 'timers/promises';
 import type { Redis } from 'ioredis';
 import { AppConfig } from '../config';
 import logger from '../logger';
+import { TRACE_CONTEXT_KEY, traceEnqueue, traceProcessor } from '../telemetry/bullmq';
 import { Processor } from './processors';
 
 export enum StatesBgTask {
@@ -110,7 +111,7 @@ export class QueueManager {
 
   startWorkers(): void {
     for (const [name, processor] of Object.entries(this.processors)) {
-      const worker = new Worker(name, processor, {
+      const worker = new Worker(name, traceProcessor(name, processor), {
         connection: this.connection,
         prefix: this.config.queuePrefix,
         concurrency: this.config.jobs.concurrency,
@@ -149,8 +150,12 @@ export class QueueManager {
     meta: TaskMeta,
     options: TaskOptions = {},
   ): Promise<TaskResponse> {
-    // Metadata goes last so a client can never overwrite it.
-    const job = await this.queue(queueName).add(taskName, { ...data, ...meta }, options);
+    const queue = this.queue(queueName);
+    // Metadata goes last so a client can never overwrite it. The trace context
+    // (empty when telemetry is off) lets the worker continue this request's trace.
+    const job = await traceEnqueue(queueName, taskName, (carrier) =>
+      queue.add(taskName, { ...data, ...meta, [TRACE_CONTEXT_KEY]: carrier }, options),
+    );
     return this.toResponse(queueName, job);
   }
 
