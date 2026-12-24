@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'timers/promises';
 import type { Redis } from 'ioredis';
 import { AppConfig } from '../config';
 import logger from '../logger';
-import { TRACE_CONTEXT_KEY, traceEnqueue, traceProcessor } from '../telemetry/bullmq';
+import { TRACE_CONTEXT_KEY, traceEnqueue, traceProcessor, withJobContext } from '../telemetry/bullmq';
 import { Processor } from './processors';
 
 export enum StatesBgTask {
@@ -75,6 +75,10 @@ function publicPayload(data: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(data ?? {}).filter(([key]) => !key.startsWith('_')));
 }
 
+function durationMs(job: Job): number | undefined {
+  return job.finishedOn && job.processedOn ? job.finishedOn - job.processedOn : undefined;
+}
+
 /**
  * Owns one Queue per registered processor, its Worker, and their Redis connections.
  * Queues are created once and reused, not per request.
@@ -118,12 +122,40 @@ export class QueueManager {
         // Shown by queue.getWorkers() and in the dashboard.
         name: `${hostname()}-${process.pid}`,
       });
-      worker.on('failed', (job, err) =>
-        logger.warn(
-          { queue: name, jobId: job?.id, attemptsMade: job?.attemptsMade, err },
-          'job attempt failed',
+      // Identifiers and timings only: the job's data and result belong to the client.
+      worker.on('active', (job) =>
+        withJobContext(job, () =>
+          logger.info(
+            { queue: name, jobId: job.id, jobName: job.name, attempt: job.attemptsMade + 1 },
+            'job started',
+          ),
         ),
       );
+      worker.on('completed', (job) =>
+        withJobContext(job, () =>
+          logger.info(
+            { queue: name, jobId: job.id, jobName: job.name, durationMs: durationMs(job) },
+            'job completed',
+          ),
+        ),
+      );
+      worker.on('failed', (job, err) =>
+        withJobContext(job, () =>
+          logger.warn(
+            {
+              queue: name,
+              jobId: job?.id,
+              jobName: job?.name,
+              attemptsMade: job?.attemptsMade,
+              // finishedOn is only set once no retry is left.
+              finalFailure: job?.finishedOn !== undefined,
+              err,
+            },
+            'job attempt failed',
+          ),
+        ),
+      );
+      worker.on('stalled', (jobId) => logger.warn({ queue: name, jobId }, 'job stalled'));
       worker.on('error', (err) => logger.error({ queue: name, err }, 'worker error'));
       this.workers.push(worker);
     }
@@ -156,6 +188,7 @@ export class QueueManager {
     const job = await traceEnqueue(queueName, taskName, (carrier) =>
       queue.add(taskName, { ...data, ...meta, [TRACE_CONTEXT_KEY]: carrier }, options),
     );
+    logger.info({ queue: queueName, jobId: job.id, jobName: taskName }, 'job enqueued');
     return this.toResponse(queueName, job);
   }
 

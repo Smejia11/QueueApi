@@ -1,0 +1,48 @@
+# Local demo: one process, data on disk (the loki-data volume), 7 days of logs.
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+  log_level: warn
+
+common:
+  path_prefix: /loki
+  replication_factor: 1
+  ring:
+    instance_addr: 127.0.0.1
+    kvstore:
+      store: inmemory
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+
+schema_config:
+  configs:
+    - from: 2024-01-01
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+# Without the compactor's retention nothing is ever deleted and the volume fills up.
+compactor:
+  working_directory: /loki/compactor
+  retention_enabled: true
+  delete_request_store: filesystem
+
+limits_config:
+  retention_period: 168h
+  otlp_config:
+    resource_attributes:
+      # Labels must have few values. trace_id, jobId and service.instance.id (new on
+      # every start) stay as structured metadata: searchable, but not indexed.
+      ignore_defaults: true
+      attributes_config:
+        - action: index_label
+          attributes: [service.name, deployment.environment.name]
+
+analytics:
+  reporting_enabled: false
