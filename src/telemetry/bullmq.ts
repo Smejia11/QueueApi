@@ -145,6 +145,16 @@ function carrierOf(job: Job): TraceCarrier {
   );
 }
 
+/**
+ * Runs `fn` in the trace that enqueued the job. BullMQ emits its worker events outside
+ * the processor's span, so without this their log records would carry no trace_id. The
+ * span id they get is the producer's ("send <queue>").
+ */
+export function withJobContext<T>(job: Job | undefined, fn: () => T): T {
+  if (!job) return fn();
+  return context.with(propagation.extract(ROOT_CONTEXT, carrierOf(job)), fn);
+}
+
 /** Wraps a processor so every attempt runs in a consumer span continuing the producer's trace. */
 export function traceProcessor<R>(queue: string, processor: (job: Job) => Promise<R>) {
   return (job: Job): Promise<R> => {

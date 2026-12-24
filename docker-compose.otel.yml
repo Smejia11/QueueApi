@@ -3,6 +3,7 @@
 # Then start the API with OTEL_ENABLED=true (see README, "Observabilidad").
 #   Jaeger UI:   http://localhost:16686
 #   Prometheus:  http://localhost:9090
+#   Grafana:     http://localhost:3000 (logs from Loki, linked to their traces)
 services:
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.123.0
@@ -14,6 +15,7 @@ services:
       - '4318:4318' # OTLP HTTP
     depends_on:
       - jaeger
+      - loki
 
   jaeger:
     image: jaegertracing/jaeger:2.5.0
@@ -29,8 +31,37 @@ services:
     depends_on:
       - otel-collector
 
+  loki:
+    image: grafana/loki:3.7.11
+    command: ['-config.file=/etc/loki/config.yaml']
+    volumes:
+      - ./observability/loki.yaml:/etc/loki/config.yaml:ro
+      - loki-data:/loki
+    ports:
+      - '127.0.0.1:3100:3100' # HTTP API; no authentication, so only on this machine
+
+  grafana:
+    image: grafana/grafana:12.4.18
+    environment:
+      # Local demo: no login, and Explore needs the Editor role. Never expose it like this.
+      GF_AUTH_ANONYMOUS_ENABLED: 'true'
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Editor
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - '127.0.0.1:3000:3000'
+    depends_on:
+      - loki
+      - jaeger
+      - prometheus
+
   # Convenience: the API also needs Redis.
   redis:
     image: redis:7-alpine
     ports:
       - '6379:6379'
+
+volumes:
+  loki-data:

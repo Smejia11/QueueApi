@@ -1,5 +1,5 @@
 # Local demo only: receives OTLP from the API and fans it out to Jaeger (traces),
-# Prometheus (metrics) and the collector's own stdout (logs).
+# Prometheus (metrics) and Loki (logs).
 receivers:
   otlp:
     protocols:
@@ -23,8 +23,9 @@ exporters:
     endpoint: 0.0.0.0:8889
     resource_to_telemetry_conversion:
       enabled: true
-  debug:
-    verbosity: basic
+  # Loki's native OTLP endpoint; the exporter appends /v1/logs.
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
 
 service:
   pipelines:
@@ -39,4 +40,4 @@ service:
     logs:
       receivers: [otlp]
       processors: [memory_limiter, batch]
-      exporters: [debug]
+      exporters: [otlphttp/loki]

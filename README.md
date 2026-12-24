@@ -138,7 +138,7 @@ Trazas, métricas y (opcionalmente) logs con [OpenTelemetry](https://opentelemet
                        ▼   OTLP sobre HTTP (http/protobuf o http/json)
             OpenTelemetry Collector ──► Jaeger / Grafana Tempo (trazas)
                                     ──► Prometheus (métricas)
-                                    ──► debug / backend de logs (logs)
+                                    ──► Loki ──► Grafana (logs)
 ```
 
 ### Qué se instrumenta
@@ -149,7 +149,7 @@ Trazas, métricas y (opcionalmente) logs con [OpenTelemetry](https://opentelemet
 | Redis | `@opentelemetry/instrumentation-ioredis` | Solo comandos dentro de una petición o de un trabajo (`requireParentSpan`), para no trazar el sondeo constante de BullMQ. `db.statement` lleva solo el nombre del comando: los argumentos contienen los datos del trabajo. |
 | BullMQ | `src/telemetry/bullmq.ts` (manual) | Span `PRODUCER` `send <cola>` al encolar y span `CONSUMER` `process <cola>` por cada intento, hijo del productor. Atributos: `messaging.system=bullmq`, `messaging.destination.name`, `messaging.message.id` (id del trabajo), `messaging.bullmq.job.name`, `messaging.bullmq.job.attempt`, y en fallos `error.type`, la excepción y `queue_api.job.final_failure`. El payload nunca se copia a los spans. |
 | Métricas | SDK + `src/telemetry/bullmq.ts` | `http.server.request.duration` (por `http.route`, no por URL), `messaging.client.sent.messages`, `messaging.process.duration` (s), `queue_api.jobs.completed`, `queue_api.jobs.failed` y `queue_api.jobs.active`. Atributos acotados: sistema, cola (solo colas registradas), operación, `error.type` y `queue_api.job.final_failure`; nunca `taskName`, ids ni datos del cliente. |
-| Logs | Pino (`src/logger.ts`) | Cada registro escrito dentro de un span activo lleva `trace_id`, `span_id` y `trace_flags`. Con OTel apagado los logs quedan igual que antes. Con `OTEL_LOGS_EXPORTER=otlp` se exportan también por OTLP (instrumentación de Pino), además de stdout. |
+| Logs | Pino (`src/logger.ts`) | Cada registro escrito dentro de un span activo lleva `trace_id`, `span_id` y `trace_flags`. Con OTel apagado los logs quedan igual que antes. Con `OTEL_LOGS_EXPORTER=otlp` se exportan también por OTLP (instrumentación de Pino), además de stdout. Cada trabajo deja `job enqueued`, `job started`, `job completed` (con `durationMs`) y `job attempt failed` (con `finalFailure`), con `queue`, `jobId` y `jobName`; nunca sus datos ni su resultado. |
 
 ### Propagación del contexto a los workers
 
@@ -169,7 +169,7 @@ Limitaciones:
 ### Arrancar en local con el Collector
 
 ```bash
-docker compose -f docker-compose.otel.yml up -d   # Collector, Jaeger, Prometheus y Redis
+docker compose -f docker-compose.otel.yml up -d   # Collector, Jaeger, Prometheus, Loki, Grafana y Redis
 ```
 
 ```bash
@@ -181,7 +181,39 @@ Envía un trabajo (ver [Encolar](#encolar)) y abre:
 - **Jaeger** en http://localhost:16686: servicio `queue-api`. Para usar **Grafana Tempo**, cambia el exportador `otlp/jaeger` de `observability/otel-collector.yaml` por el endpoint OTLP de Tempo; la API no cambia.
 - **Prometheus** en http://localhost:9090, por ejemplo `histogram_quantile(0.95, sum by (le, http_route) (rate(http_server_request_duration_seconds_bucket[5m])))` o `sum by (messaging_destination_name) (rate(queue_api_jobs_failed_total[5m]))`. Los nombres llevan `_` en lugar de `.` y sufijos de unidad, según la conversión de Prometheus.
 
+- **Grafana** en http://localhost:3000: los logs, ver [Logs en Grafana y Loki](#logs-en-grafana-y-loki).
+
 En producción, apunta `OTEL_EXPORTER_OTLP_ENDPOINT` a tu Collector y pon las credenciales del backend (si las hay) en `OTEL_EXPORTER_OTLP_HEADERS` como secreto de la plataforma.
+
+### Logs en Grafana y Loki
+
+```
+Pino ──► stdout
+     └─► OTLP ──► Collector ──► Loki ──► Grafana
+```
+
+La exportación de logs está apagada por defecto. Actívala en `.env` y reinicia la API:
+
+```bash
+OTEL_ENABLED=true
+OTEL_LOGS_EXPORTER=otlp
+```
+
+Encola un trabajo y abre http://localhost:3000 → **Dashboards** → **Queue API: logs**: registros por nivel, trabajos encolados, completados y fallidos, y los avisos y errores. Para buscar por tu cuenta, usa **Explore** con Loki:
+
+| Quiero ver | Consulta (LogQL) |
+| --- | --- |
+| Todo | `{service_name="queue-api"}` |
+| Avisos y errores | `{service_name="queue-api"} \| detected_level=~"warn\|error\|fatal"` |
+| Un trabajo | `{service_name="queue-api"} \| jobId="42"` |
+| Una petición con su trabajo | `{service_name="queue-api"} \| trace_id="<trace_id>"` |
+| Trabajos de más de 5 s | `{service_name="queue-api"} \|= "job completed" \| durationMs > 5000` |
+
+Un registro con `trace_id` tiene el enlace **Open in Jaeger**, y desde un span de Jaeger en Grafana se vuelve a sus logs.
+
+- La única etiqueta indexada es `service_name` (y `deployment.environment.name` si la defines en `OTEL_RESOURCE_ATTRIBUTES`). `trace_id` y `jobId` tienen demasiados valores para ser etiquetas: van como *structured metadata* y se filtran después de `|`.
+- Los logs se guardan 7 días en el volumen `loki-data` (`retention_period` en `observability/loki.yaml`). `docker compose -f docker-compose.otel.yml down -v` los borra.
+- Es un montaje **solo para local**: Grafana entra sin contraseña y Loki no tiene autenticación, por eso ambos escuchan solo en `127.0.0.1`.
 
 ### Ejemplo: traza HTTP (ilustrativo)
 
@@ -217,7 +249,8 @@ Y en los logs del worker y de la petición, el mismo `trace_id`:
 | Errores `ECONNREFUSED` al exportar | El Collector no escucha en `OTEL_EXPORTER_OTLP_ENDPOINT`. El puerto OTLP/HTTP es 4318 (no 4317, que es gRPC). La API sigue funcionando; solo se pierde la telemetría. |
 | Spans HTTP sin `http.route` o sin spans de Redis | El SDK arrancó tarde: `import './instrumentation'` debe ser la primera línea de `src/app.ts`. Si arrancas otro punto de entrada, usa `node --require ./DeployPackage/instrumentation.js …`. |
 | El span `process` está en otro trace | El trabajo no se encoló con `QueueManager.add` (no trae `_otel`), o el productor tenía OTel apagado. |
-| Logs sin `trace_id` | El log se escribió fuera de un span (arranque, eventos de BullMQ como `job attempt failed`). Es lo esperado. |
+| Logs sin `trace_id` | El log se escribió fuera de una petición o de un trabajo (arranque, `job stalled`, errores de conexión). Es lo esperado. |
+| Grafana no muestra logs | `OTEL_LOGS_EXPORTER` sigue en `none` (el valor por defecto). Con `otlp`, los registros llegan en lotes: espera unos segundos. |
 | Demasiadas trazas | Muestreo: `OTEL_TRACES_SAMPLER=parentbased_traceidratio` y `OTEL_TRACES_SAMPLER_ARG=0.1`. |
 | Al apagar se pierden spans | El cierre (SIGTERM) espera los trabajos en curso y luego vacía la telemetría hasta 5 s; un apagado forzado (SIGKILL) no da tiempo. |
 
